@@ -1004,6 +1004,14 @@
   }
 
   window.histFilter = 'all';
+  window.histSortOrder = 'desc'; // 'desc' = más reciente arriba, 'asc' = más antiguo arriba
+
+  window.toggleHistSort = function(btn) {
+    window.histSortOrder = window.histSortOrder === 'desc' ? 'asc' : 'desc';
+    if (btn) btn.textContent = window.histSortOrder === 'desc' ? '↓ Reciente' : '↑ Antiguo';
+    renderHistorial();
+  };
+
   window.showHistFilter = function(filter = 'all', btn) {
     window.histFilter = filter;
     document.querySelectorAll('.hist-filter-btn').forEach(b => b.classList.remove('active'));
@@ -1041,7 +1049,10 @@
   function renderHistorial() {
     const lista = document.getElementById('historial-lista');
     if (!lista) return;
-    const allItems = getHistEntries().sort((a, b) => histDateValue(b) - histDateValue(a));
+    const sortOrder = window.histSortOrder || 'desc';
+    const allItems = getHistEntries().sort((a, b) =>
+      sortOrder === 'asc' ? histDateValue(a) - histDateValue(b) : histDateValue(b) - histDateValue(a)
+    );
     if (!allItems.length) { lista.innerHTML = '<div class="empty">Sin movimientos aún.</div>'; return; }
     const colors = { Entrada: 'badge-in', Producción: 'badge-prod', Defecto: 'badge-defecto', Venta: 'badge-out', Nota: 'badge-nota', Abono: 'badge-abono' };
     const filter = window.histFilter || 'all';
@@ -1352,6 +1363,7 @@
   .hist-filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
   .hist-filter-btn { padding: 7px 12px; border-radius: 20px; border: 1px solid var(--border); background: var(--surface); color: var(--text2); font-family: 'Sora', sans-serif; font-size: 12px; font-weight: 600; cursor: pointer; }
   .hist-filter-btn.active { background: var(--accent-dark); color: white; border-color: transparent; }
+  .hist-sort-btn { margin-left: auto; background: var(--surface2); border-color: var(--accent-dark); color: var(--accent-dark); font-weight: 600; }
   .hist-group + .hist-group { border-top: 1px solid var(--border); }
   .hist-group-title { padding: 11px 14px; background: var(--surface2); font-size: 12px; font-weight: 700; color: var(--accent-dark); display: flex; justify-content: space-between; align-items: center; }
   .hist-group-title span { color: var(--text3); font-weight: 600; }
@@ -1689,6 +1701,7 @@
       <button class="hist-filter-btn" data-filter="Venta" onclick="showHistFilter('Venta', this)">Ventas</button>
       <button class="hist-filter-btn" data-filter="Nota" onclick="showHistFilter('Nota', this)">Notas</button>
       <button class="hist-filter-btn" data-filter="Abono" onclick="showHistFilter('Abono', this)">Abonos</button>
+      <button class="hist-filter-btn hist-sort-btn" onclick="toggleHistSort(this)">↓ Reciente</button>
     </div>
     <div class="hist-table">
       <div class="hist-header"><span>Fecha</span><span>Insumo</span><span>Cantidad</span><span>Tipo</span><span>Acciones</span></div>
