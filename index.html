@@ -18,7 +18,8 @@
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-  import { getDatabase, ref, set, push, onValue, update, remove, increment } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+  import { getDatabase, ref, push, onValue, update, increment } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+  import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
   // ⬇️ REEMPLAZA ESTO CON TUS DATOS DE FIREBASE
   const firebaseConfig = {
@@ -33,42 +34,142 @@
 
   const app = initializeApp(firebaseConfig);
   const db = getDatabase(app);
+  const auth = getAuth(app);
 
   // Estado global
   let inv = { tabicon: 0, tabiqueChiquito: 0, cemento: 0, balastre: 0, confetillo: 0 };
   let invGuardado = null; // inventario tal como está en Firebase
-  const cargado = { inventario: false, historial: false, notas: false };
+  const cargado = { inventario: false, historial: false, notas: false, pin: false };
   let historial = {};
   let notas = {};
   let entradaCategoria = 'cemento';
   let notasSearch = '';
-  const SECURITY_PIN = 'Tabirock';
+  let pinGuardado = null; // vive en Firebase, no en este código
+  let conectado = false;
+  let pendientes = 0; // cambios que Firebase aún no confirma
 
   // ── Inventario ──────────────────────────────────────────────
-  onValue(ref(db, 'inventario'), snap => {
-    invGuardado = snap.val();
-    inv = cloneInvState(invGuardado || {});
-    cargado.inventario = true;
-    renderDashboard();
-    renderStorage();
+  function escucharDatos() {
+    onValue(ref(db, 'inventario'), snap => {
+      invGuardado = snap.val();
+      inv = cloneInvState(invGuardado || {});
+      cargado.inventario = true;
+      renderDashboard();
+      renderStorage();
+    }, sinPermiso);
+
+    onValue(ref(db, 'historial'), snap => {
+      historial = snap.val() || {};
+      cargado.historial = true;
+      renderHistorial();
+      renderDashboard();
+      renderStorage();
+    }, sinPermiso);
+
+    onValue(ref(db, 'notas'), snap => {
+      notas = snap.val() || {};
+      cargado.notas = true;
+      renderNotas();
+      renderDashboard();
+      renderStorage();
+    }, sinPermiso);
+
+    onValue(ref(db, 'config/pin'), snap => { pinGuardado = snap.val(); cargado.pin = true; }, sinPermiso);
+
+    onValue(ref(db, '.info/connected'), snap => { conectado = !!snap.val(); renderConexion(); });
+    setTimeout(() => { conexionRevisada = true; renderConexion(); }, 4000);
+  }
+
+  // ── Sesión ──────────────────────────────────────────────────
+  let escuchando = false;
+  let conexionRevisada = false;
+
+  function loginMsg(msg) { setVal('login-msg', msg); }
+
+  function sinPermiso(err) {
+    console.error(err);
+    document.getElementById('login').style.display = 'flex';
+    document.getElementById('login-form').style.display = 'none';
+    document.getElementById('login-salir').style.display = 'block';
+    loginMsg('Esta cuenta no tiene permiso para ver el inventario.');
+  }
+
+  onAuthStateChanged(auth, user => {
+    if (user) {
+      document.getElementById('login').style.display = 'none';
+      if (!escuchando) { escuchando = true; escucharDatos(); }
+    } else if (escuchando) {
+      location.reload(); // borra de la pantalla los datos de la sesión anterior
+    } else {
+      document.getElementById('login-form').style.display = 'block';
+      loginMsg('');
+    }
   });
 
-  onValue(ref(db, 'historial'), snap => {
-    historial = snap.val() || {};
-    cargado.historial = true;
-    renderHistorial();
-    renderStorage();
-  });
+  window.iniciarSesion = async function(ev) {
+    ev.preventDefault();
+    const btn = document.getElementById('login-btn');
+    btn.disabled = true;
+    loginMsg('Entrando…');
+    try {
+      await signInWithEmailAndPassword(auth, gv('login-correo').trim(), gv('login-clave'));
+      sv('login-clave', '');
+    } catch (err) {
+      console.error(err);
+      const mensajes = {
+        'auth/network-request-failed': 'Sin internet. Intenta de nuevo.',
+        'auth/too-many-requests': 'Demasiados intentos. Espera unos minutos.',
+        'auth/operation-not-allowed': 'Falta activar el acceso con correo en Firebase.',
+        'auth/configuration-not-found': 'Falta activar el acceso con correo en Firebase.'
+      };
+      loginMsg(mensajes[err.code] || 'Correo o contraseña incorrectos.');
+    }
+    btn.disabled = false;
+  };
 
-  onValue(ref(db, 'notas'), snap => {
-    notas = snap.val() || {};
-    cargado.notas = true;
-    renderNotas();
-    renderDashboard();
-    renderStorage();
-  });
+  window.olvideClave = async function() {
+    const correo = gv('login-correo').trim();
+    if (!correo) { loginMsg('Escribe primero tu correo.'); return; }
+    try {
+      await sendPasswordResetEmail(auth, correo);
+      loginMsg('Si la cuenta existe, te llegará un correo para cambiar la contraseña.');
+    } catch (err) {
+      console.error(err);
+      loginMsg('No se pudo enviar el correo. Revisa la dirección.');
+    }
+  };
 
-  function saveInv() { set(ref(db, 'inventario'), inv); }
+  window.cerrarSesion = function() {
+    if (pendientes > 0 && !confirm('Hay cambios sin guardar que se perderán. ¿Cerrar sesión?')) return;
+    pendientes = 0;
+    signOut(auth);
+  };
+
+  // ── Conexión ────────────────────────────────────────────────
+  function renderConexion() {
+    const dot = document.getElementById('sync-dot');
+    const aviso = document.getElementById('conexion');
+    const sinRed = !conectado && conexionRevisada;
+    dot.className = 'sync-dot' + (conectado && !pendientes ? '' : sinRed ? ' sin-red' : ' en-espera');
+    dot.title = conectado ? (pendientes ? 'Guardando…' : 'Conectado') : 'Sin conexión';
+    aviso.style.display = sinRed ? 'block' : 'none';
+    aviso.textContent = pendientes
+      ? 'Sin conexión · ' + pendientes + ' cambio(s) sin guardar. No cierres la app.'
+      : 'Sin conexión';
+  }
+
+  window.addEventListener('beforeunload', ev => { if (pendientes > 0) ev.preventDefault(); });
+
+  // Evita que un texto escrito por alguien se interprete como código
+  function esc(v) {
+    return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  // Fecha local (no UTC): en la noche no debe adelantarse un día
+  function hoyISO() {
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
 
   function toInputDate(v) {
     if (!v) return '';
@@ -141,15 +242,9 @@
     return next;
   }
 
-  function saveInvState(next) {
-    inv = cloneInvState(next);
-    saveInv();
-    renderDashboard();
-  }
-
   // No permitir movimientos hasta conocer los datos reales de Firebase
   function datosListos() {
-    if (cargado.inventario && cargado.historial && cargado.notas) return true;
+    if (cargado.inventario && cargado.historial && cargado.notas && cargado.pin) return true;
     toast('Espera: los datos aún se están cargando.');
     return false;
   }
@@ -168,17 +263,29 @@
     return cambios;
   }
 
-  // Guarda todos los cambios juntos: o entran todos o ninguno
-  function guardarCambios(cambios) {
-    return update(ref(db), cambios).catch(err => {
-      console.error(err);
-      toast('⚠ No se pudo guardar. Revisa e intenta de nuevo.');
-    });
+  // Guarda todos los cambios juntos (o entran todos o ninguno) y solo
+  // muestra el mensaje de éxito cuando Firebase lo confirma
+  function guardarCambios(cambios, mensaje) {
+    pendientes++;
+    renderConexion();
+    if (!conectado) toast('Sin conexión: se guardará al volver el internet. No cierres la app.');
+    const lento = conectado ? setTimeout(() => toast('Aún no se confirma. No cierres la app.'), 6000) : null;
+    return update(ref(db), cambios)
+      .then(() => { if (mensaje) toast(mensaje); })
+      .catch(err => {
+        console.error(err);
+        alert('⚠ NO se guardó el cambio. Revisa e intenta de nuevo.');
+      })
+      .finally(() => {
+        clearTimeout(lento);
+        pendientes = Math.max(0, pendientes - 1);
+        renderConexion();
+      });
   }
 
-  function registrarMovimiento(payload, otros = {}) {
+  function registrarMovimiento(payload, mensaje, otros = {}) {
     const id = push(ref(db, 'historial')).key;
-    return guardarCambios({ ['historial/' + id]: payload, ...cambiosInventario(payload.effect), ...otros });
+    return guardarCambios({ ['historial/' + id]: payload, ...cambiosInventario(payload.effect), ...otros }, mensaje);
   }
 
   function diferenciaEffect(nuevo = {}, anterior = {}) {
@@ -222,30 +329,21 @@
     return payload;
   }
 
-  function addHist(...args) {
-    push(ref(db, 'historial'), crearHist(...args));
-  }
-
   function getHistEntries() {
     return Object.entries(historial).map(([id, h]) => ({ id, ...h }));
   }
 
-  function sortHistEntries(entries = []) {
-    return [...entries].sort((a, b) => histTimestamp(a) - histTimestamp(b));
-  }
-
+  let fechaAutomatica = '';
   function refreshDateInputs() {
-    const today = new Date().toISOString().split('T')[0];
-    const inFecha = document.getElementById('in-fecha');
-    const prodFecha = document.getElementById('prod-fecha');
-    const defFecha = document.getElementById('def-fecha');
-    const ventaFecha = document.getElementById('venta-fecha');
-    if (inFecha && !inFecha.value) inFecha.value = today;
-    if (prodFecha && !prodFecha.value) prodFecha.value = today;
-    if (defFecha && !defFecha.value) defFecha.value = today;
-    if (ventaFecha && !ventaFecha.value) ventaFecha.value = today;
+    const hoy = hoyISO();
+    ['in-fecha', 'prod-fecha', 'def-fecha', 'venta-fecha'].forEach(id => {
+      const el = document.getElementById(id);
+      // También actualiza la que se puso sola ayer si la app quedó abierta
+      if (el && (!el.value || el.value === fechaAutomatica)) el.value = hoy;
+    });
+    fechaAutomatica = hoy;
   }
-
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && fechaAutomatica !== hoyISO()) refreshDateInputs(); });
 
   function estimateBytes(obj) {
     try { return new Blob([JSON.stringify(obj || {})]).size; }
@@ -276,7 +374,7 @@
     setVal('val-cemento', fmt(inv.cemento));
     setVal('val-balastre', fmt(inv.balastre, 2));
     setVal('val-confetillo', fmt(inv.confetillo, 2));
-        setVal('cap-cemento', fmt(inv.cemento * 125));
+        setVal('cap-cemento', fmt(Math.max(0, Math.floor(Math.min(inv.cemento, inv.balastre / 0.36, inv.confetillo / 0.27) * 125 + 1e-6))));
     setVal('cap-balastre', fmt(Math.floor(inv.balastre / 0.36)));
     setVal('cap-confetillo', fmt(Math.floor(inv.confetillo / 0.27)));
 
@@ -293,7 +391,7 @@
       if (n.estado !== 'pagada' && n.fechaLimite) {
         const iso = toInputDate(n.fechaLimite);
         const fl = new Date((iso || '1970-01-01') + 'T00:00:00');
-        if (fl < hoy) alertas += alerta('Nota vencida: ' + (n.cliente || 'Cliente') + ' — $' + fmt(saldo(n), 2));
+        if (fl < hoy) alertas += alerta('Nota vencida: ' + esc(n.cliente || 'Cliente') + ' — $' + fmt(saldo(n), 2));
       }
     });
     const alertaDefectos = hasThreeConsecutiveHighDefectDays(70);
@@ -395,11 +493,10 @@
       editable: true,
       effect,
       raw: { tipo, cant, m3: (tipo === 'cemento' ? null : cant), proveedor, nota, precioTon, fecha }
-    }));
+    }), '✓ Entrada registrada.');
     sv('in-cant', 1); sv('in-proveedor', ''); sv('in-nota', ''); sv('in-precio-ton', ''); sv('in-fecha', '');
     refreshDateInputs();
     updateEntradaPreview();
-    toast('✓ Entrada registrada.');
   };
 
   // ── PRODUCCIÓN ───────────────────────────────────────────────
@@ -424,6 +521,7 @@
     const fechas = Object.keys(totals).sort();
     if (fechas.length < 3) return null;
     let streak = [];
+    let ultimas = null;
     for (const fecha of fechas) {
       if ((totals[fecha] || 0) <= limit) {
         streak = [];
@@ -441,12 +539,11 @@
       } else {
         streak = [fecha];
       }
-      if (streak.length >= 3) {
-        const ultimas = streak.slice(-3);
-        return { fechas: ultimas, total: ultimas.reduce((s, f) => s + (totals[f] || 0), 0), diarios: totals };
-      }
+      if (streak.length >= 3) ultimas = streak.slice(-3);
     }
-    return null;
+    // Solo avisa si es reciente (última semana)
+    if (!ultimas || (new Date(hoyISO() + 'T00:00:00') - new Date(ultimas[2] + 'T00:00:00')) / 86400000 > 7) return null;
+    return { fechas: ultimas, diarios: totals };
   }
 
   window.updateDefectosPreview = function() {
@@ -454,7 +551,7 @@
     const piezas = parseFloat(gv('def-cant')) || 0;
     const motivo = gv('def-motivo') || 'Sin detalle';
     document.getElementById('def-preview').innerHTML =
-      'Descuenta del inventario: <b>' + fmt(piezas) + ' piezas</b> de ' + productLabel(producto).toLowerCase() + '<br>Motivo: <b>' + motivo + '</b>';
+      'Descuenta del inventario: <b>' + fmt(piezas) + ' piezas</b> de ' + productLabel(producto).toLowerCase() + '<br>Motivo: <b>' + esc(motivo) + '</b>';
   };
 
   window.updateProdPreview = function() {
@@ -483,8 +580,7 @@
       editable: true,
       effect,
       raw: { producto, bultos, piezas, piezasPorBulto }
-    }));
-    toast('✓ ' + fmt(piezas) + ' piezas de ' + productLabel(producto).toLowerCase() + ' registradas.');
+    }), '✓ ' + fmt(piezas) + ' piezas de ' + productLabel(producto).toLowerCase() + ' registradas.');
   };
 
   window.registrarDefecto = function() {
@@ -502,10 +598,9 @@
       editable: true,
       effect,
       raw: { producto, piezas, motivo }
-    }));
+    }), '✓ Defectos registrados y descontados del inventario.');
     sv('def-cant', 0); sv('def-motivo', '');
     updateDefectosPreview();
-    toast('✓ Defectos registrados y descontados del inventario.');
   };
 
   // ── VENTA ────────────────────────────────────────────────────
@@ -516,7 +611,7 @@
       '<b>' + fmt(cant) + '</b> piezas de ' + productLabel(producto).toLowerCase() + ' × $<b>' + fmt(precio, 2) + '</b> = <b>$' + fmt(cant * precio, 2) + '</b>';
   };
 
-  function notaDesdeVenta({ cliente = '', obra = '', producto = 'tabicon', cant = 0, precio = 0, nota = '', fecha = '' } = {}) {
+  function notaDesdeVenta({ cliente = '', obra = '', producto = 'tabicon', cant = 0, precio = 0, nota = '', fecha = '', fechaLimite = '' } = {}) {
     const total = (Number(cant) || 0) * (Number(precio) || 0);
     const fechaNota = fecha ? fromInputDate(fecha) : new Date().toLocaleDateString('es-MX', { day: '2-digit', month: '2-digit', year: '2-digit' });
     return {
@@ -527,7 +622,7 @@
       precio: Number(precio) || 0,
       total,
       fecha: fechaNota,
-      fechaLimite: '',
+      fechaLimite,
       abonos: [],
       estado: 'pendiente',
       origen: 'venta',
@@ -562,8 +657,10 @@
     if (!datosListos()) return;
     const producto = gv('venta-producto') || 'tabicon';
     const cant = parseFloat(gv('venta-cant')) || 0, precio = parseFloat(gv('venta-precio')) || 0;
-    const fecha = gv('venta-fecha') || '';
+    const fecha = gv('venta-fecha') || hoyISO();
+    const fechaLimite = gv('venta-limite') || '';
     if (cant <= 0) { toast('Ingresa una cantidad válida.'); return; }
+    if (fechaLimite && fechaLimite < fecha) { toast('La fecha límite es anterior a la venta.'); return; }
     if (precio <= 0) { toast('Falta el precio unitario de la venta.'); return; }
     if (inv[producto] < cant) { toast('Solo hay ' + fmt(inv[producto]) + ' piezas disponibles de ' + productLabel(producto).toLowerCase() + '.'); return; }
     const effect = { [producto]: -cant };
@@ -576,11 +673,10 @@
       effect,
       raw: datos
     });
-    registrarMovimiento({ ...venta, notaId }, { ['notas/' + notaId]: notaDesdeVenta(datos) });
-    sv('venta-cant', 100); sv('venta-precio', ''); sv('venta-cliente', ''); sv('venta-obra', ''); sv('venta-nota', ''); sv('venta-fecha', '');
+    registrarMovimiento({ ...venta, notaId }, '✓ Venta registrada y nota por cobrar generada' + (fechaLimite ? '.' : ' sin fecha límite.'), { ['notas/' + notaId]: notaDesdeVenta({ ...datos, fechaLimite }) });
+    sv('venta-cant', 100); sv('venta-precio', ''); sv('venta-cliente', ''); sv('venta-obra', ''); sv('venta-nota', ''); sv('venta-fecha', ''); sv('venta-limite', '');
     refreshDateInputs();
     updateVentaPreview();
-    toast('✓ Venta registrada y nota por cobrar generada.');
   };
 
   // ── NOTAS ────────────────────────────────────────────────────
@@ -604,14 +700,12 @@
     if (!fechaLimite) { toast('Ingresa la fecha límite de pago.'); return; }
     const total = cant * precio;
     const nueva = { cliente, obra, producto, cant, precio, total, fechaLimite, abonos: [], estado: 'pendiente', fecha: new Date().toLocaleDateString('es-MX', { day: '2-digit', month: '2-digit', year: '2-digit' }), origen: 'manual' };
-    push(ref(db, 'notas'), nueva);
-    addHist('Nota por cobrar', cliente + ' · ' + productLabel(producto), fmt(cant) + ' piezas | $' + fmt(total, 2), 'Nota', 'Sin mover inventario', {
-      editable: false,
-      effect: {}
-    });
+    guardarCambios({
+      ['notas/' + push(ref(db, 'notas')).key]: nueva,
+      ['historial/' + push(ref(db, 'historial')).key]: crearHist('Nota por cobrar', cliente + ' · ' + productLabel(producto), fmt(cant) + ' piezas | $' + fmt(total, 2), 'Nota', 'Sin mover inventario')
+    }, '✓ Nota registrada sin descontar inventario.');
     sv('nota-cliente', ''); sv('nota-obra', ''); sv('nota-cant', 0); sv('nota-precio', 0); sv('nota-fecha', '');
     updateNotaPreview();
-    toast('✓ Nota registrada sin descontar inventario.');
   };
 
   window.abonar = function(id) {
@@ -623,14 +717,35 @@
     const monto = leerNumero(texto);
     if (!(monto > 0)) { toast('Monto inválido. Ejemplo: 1500 o 1,500.50'); return; }
     if (monto > sal) { toast('El abono supera el saldo pendiente ($' + fmt(sal, 2) + ').'); return; }
-    const abonos = [...nota.abonos];
-    abonos.push({ monto, fecha: new Date().toLocaleDateString('es-MX', { day: '2-digit', month: '2-digit', year: '2-digit' }) });
-    const nuevoSaldo = sal - monto;
-    const estado = nuevoSaldo <= 0 ? 'pagada' : 'pendiente';
-    update(ref(db, 'notas/' + id), { abonos, estado });
-    addHist('Abono', nota.cliente, '$' + fmt(monto, 2), 'Abono');
-    toast('✓ Abono de $' + fmt(monto, 2) + ' registrado.');
+    agregarAbono(nota, { monto }, '', '✓ Abono de $' + fmt(monto, 2) + ' registrado.');
   };
+
+  function agregarAbono(nota, abono, extra, mensaje) {
+    const histId = push(ref(db, 'historial')).key;
+    const fecha = new Date().toLocaleDateString('es-MX', { day: '2-digit', month: '2-digit', year: '2-digit' });
+    const abonos = [...nota.abonos, { ...abono, fecha, histId }];
+    guardarCambios({
+      ['notas/' + nota.id + '/abonos']: abonos,
+      ['notas/' + nota.id + '/estado']: estadoConAbonos(nota, abonos),
+      ['historial/' + histId]: crearHist('Abono', nota.cliente || 'Cliente', '$' + fmt(abono.monto, 2), 'Abono', extra)
+    }, mensaje);
+  }
+
+  function estadoConAbonos(nota, abonos) {
+    return saldo({ ...nota, abonos }) <= 0 ? 'pagada' : 'pendiente';
+  }
+
+  // Movimiento del historial que corresponde a un abono. Los anteriores no
+  // guardaban la liga: solo se usa si hay exactamente uno idéntico.
+  function buscarHistDeAbono(nota, abono) {
+    if (abono.histId) return historial[abono.histId] ? abono.histId : null;
+    const ligados = new Set(Object.values(notas).flatMap(n => (Array.isArray(n.abonos) ? n.abonos : []).map(a => a?.histId)).filter(Boolean));
+    const iguales = Object.entries(historial).filter(([id, h]) =>
+      h.mov === 'Abono' && !ligados.has(id) && h.insumo === nota.cliente &&
+      h.cantidad === '$' + fmt(abono.monto, 2) && toInputDate(h.fecha) === toInputDate(abono.fecha)
+    );
+    return iguales.length === 1 ? iguales[0][0] : null;
+  }
 
   window.editarAbono = function(id, index) {
     if (!requireSecurityPin('editar un abono')) return;
@@ -642,11 +757,12 @@
     const nuevoMonto = leerNumero(texto);
     if (!(nuevoMonto > 0)) { toast('Monto inválido. Ejemplo: 1500 o 1,500.50'); return; }
     const abonos = [...nota.abonos];
-    abonos[index] = { ...actual, monto: nuevoMonto };
-    const nuevoSaldo = Math.max(0, nota.total - abonos.reduce((s, a) => s + (Number(a.monto) || 0), 0));
-    const estado = nuevoSaldo <= 0 ? 'pagada' : 'pendiente';
-    update(ref(db, 'notas/' + id), { abonos, estado });
-    toast('✓ Abono actualizado.');
+    const histId = buscarHistDeAbono(nota, actual);
+    abonos[index] = { ...actual, monto: nuevoMonto, ...(histId ? { histId } : {}) };
+    if (totalAbonado({ abonos }) > nota.total + 0.005) { toast('Los abonos superarían el total de la nota ($' + fmt(nota.total, 2) + ').'); return; }
+    const cambios = { ['notas/' + id + '/abonos']: abonos, ['notas/' + id + '/estado']: estadoConAbonos(nota, abonos) };
+    if (histId) cambios['historial/' + histId + '/cantidad'] = '$' + fmt(nuevoMonto, 2);
+    guardarCambios(cambios, histId ? '✓ Abono actualizado.' : '✓ Abono actualizado. El historial conserva el monto anterior.');
   };
 
   window.eliminarAbono = function(id, index) {
@@ -654,43 +770,77 @@
     const nota = normalizeNota(id, notas[id] || {});
     if (!nota.abonos[index]) return;
     if (!confirm('¿Borrar este abono?')) return;
-    const abonos = [...nota.abonos];
-    abonos.splice(index, 1);
-    const nuevoSaldo = Math.max(0, nota.total - abonos.reduce((s, a) => s + (Number(a.monto) || 0), 0));
-    const estado = nuevoSaldo <= 0 ? 'pagada' : 'pendiente';
-    update(ref(db, 'notas/' + id), { abonos, estado });
-    toast('✓ Abono eliminado.');
+    const histId = buscarHistDeAbono(nota, nota.abonos[index]);
+    const abonos = nota.abonos.filter((a, i) => i !== index);
+    const cambios = { ['notas/' + id + '/abonos']: abonos, ['notas/' + id + '/estado']: estadoConAbonos(nota, abonos) };
+    if (histId) cambios['historial/' + histId] = null;
+    guardarCambios(cambios, histId ? '✓ Abono eliminado.' : '✓ Abono eliminado. El historial conserva el registro.');
   };
 
   window.marcarPagada = function(id) {
     const nota = normalizeNota(id, notas[id] || {});
     const sal = saldo(nota);
     if (sal <= 0) { toast('Esa nota ya está pagada.'); return; }
-    const abonos = [...nota.abonos, { monto: sal, fecha: new Date().toLocaleDateString('es-MX', { day: '2-digit', month: '2-digit', year: '2-digit' }), autoCierre: true }];
-    update(ref(db, 'notas/' + id), { abonos, estado: 'pagada' });
-    addHist('Abono', nota.cliente, '$' + fmt(sal, 2), 'Abono', 'Pago total');
-    toast('✓ Se registró un abono por el saldo restante.');
+    agregarAbono(nota, { monto: sal, autoCierre: true }, 'Pago total', '✓ Se registró un abono por el saldo restante.');
   };
+
+  window.cambiarFechaLimite = function(id) {
+    const nota = normalizeNota(id, notas[id] || {});
+    const actual = toInputDate(nota.fechaLimite);
+    if (actual && !requireSecurityPin('cambiar la fecha límite')) return;
+    const texto = prompt('Fecha límite de pago (AAAA-MM-DD):', actual || hoyISO());
+    if (texto === null) return;
+    const fecha = texto.trim();
+    if (!fechaValida(fecha)) { toast('Fecha inválida. Ejemplo: 2027-01-15'); return; }
+    guardarCambios({ ['notas/' + id + '/fechaLimite']: fecha }, '✓ Fecha límite guardada.');
+  };
+
+  function fechaValida(v) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+    const d = new Date(v + 'T00:00:00Z');
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+  }
 
   window.eliminarNota = function(id) {
     if (!requireSecurityPin('eliminar esta nota')) return;
-    if (confirm('¿Eliminar esta nota?')) { remove(ref(db, 'notas/' + id)); toast('Nota eliminada.'); }
+    if (confirm('¿Eliminar esta nota?')) guardarCambios({ ['notas/' + id]: null }, 'Nota eliminada.');
   };
 
   function requireSecurityPin(action = 'realizar esta acción') {
+    if (!cargado.pin) { toast('Espera: los datos aún se están cargando.'); return false; }
+    if (!pinGuardado) {
+      alert('Aún no hay PIN. Crea uno para proteger la edición y el borrado.');
+      return crearPin();
+    }
     const pin = prompt('Ingresa el PIN para ' + action + ':');
     if (pin === null) return false;
-    if (pin !== SECURITY_PIN) {
+    if (pin !== String(pinGuardado)) {
       toast('PIN incorrecto.');
       return false;
     }
     return true;
   }
 
+  function crearPin() {
+    const nuevo = prompt('PIN nuevo (mínimo 4 caracteres):');
+    if (nuevo === null) return false;
+    if (nuevo.trim().length < 4) { toast('El PIN debe tener al menos 4 caracteres.'); return false; }
+    if (nuevo.trim().toLowerCase() === 'tabirock') { toast('Ese PIN ya es público. Elige otro.'); return false; }
+    if (prompt('Repite el PIN nuevo:') !== nuevo) { toast('Los PIN no coinciden.'); return false; }
+    guardarCambios({ 'config/pin': nuevo }, '✓ PIN guardado.');
+    return true;
+  }
+
+  window.cambiarPin = function() {
+    if (!cargado.pin) { toast('Espera: los datos aún se están cargando.'); return; }
+    if (pinGuardado && !requireSecurityPin('cambiarlo')) return;
+    crearPin();
+  };
+
   function saldo(n) {
     const abonado = (n.abonos || []).reduce((s, a) => s + (Number(a.monto) || 0), 0);
     const total = Number(n?.total) || ((Number(n?.cant) || 0) * (Number(n?.precio) || 0));
-    return Math.max(0, total - abonado);
+    return Math.max(0, Math.round((total - abonado) * 100) / 100);
   }
 
   function normalizeNota(id, n = {}) {
@@ -745,7 +895,7 @@
       const precioTon = Number(raw.precioTon) || 0;
       const proveedorTxt = raw.proveedor || '';
       const notaTxt = raw.nota || '';
-      let extraParts = [productLabel(categoriaProducto)];
+      let extraParts = [];
       if (raw.tipo === 'cemento' && precioTon > 0) {
         const toneladas = cant * 0.05;
         const total = toneladas * precioTon;
@@ -761,7 +911,7 @@
         fecha: fromInputDate(raw.fecha || original.fechaISO || toInputDate(original.fecha)),
         fechaISO: raw.fecha || original.fechaISO || toInputDate(original.fecha),
         hora: original.hora || currentHora(),
-        tipo: 'Entrada — ' + extraParts.join(' · '),
+        tipo: extraParts.length ? 'Entrada — ' + extraParts.join(' · ') : 'Entrada',
         insumo,
         cantidad,
         mov: 'Entrada',
@@ -840,6 +990,7 @@
     if (!item.editable || !item.raw) { toast('Este movimiento no se puede editar.'); return; }
     const fecha = prompt('Fecha del movimiento (AAAA-MM-DD):', item.fechaISO || toInputDate(item.fecha));
     if (fecha === null) return;
+    if (!fechaValida(fecha)) { toast('Fecha inválida. Ejemplo: 2027-01-15'); return; }
     const raw = { ...(item.raw || {}), fecha };
 
     if (item.mov === 'Entrada') {
@@ -950,8 +1101,7 @@
         aviso = '⚠ Venta editada. Revisa su nota a mano.';
       }
     }
-    guardarCambios(cambios);
-    toast(aviso);
+    guardarCambios(cambios, aviso);
   };
 
   window.eliminarMovimiento = function(id) {
@@ -976,8 +1126,7 @@
       }
     }
     if (!confirm(pregunta)) return;
-    guardarCambios(cambios);
-    toast('✓ Movimiento eliminado y stock actualizado.');
+    guardarCambios(cambios, '✓ Movimiento eliminado y stock actualizado.');
   };
 
   window.setNotasSearch = function(value = '') {
@@ -1000,13 +1149,12 @@
     const grouped = {};
     notasLista.forEach(n => {
       const clienteKey = (n.cliente || 'Cliente sin nombre').trim() || 'Cliente sin nombre';
-      if (!grouped[clienteKey]) grouped[clienteKey] = { cliente: clienteKey, totalPendiente: 0, totalPagado: 0, obras: {} };
+      if (!grouped[clienteKey]) grouped[clienteKey] = { cliente: clienteKey, totalPendiente: 0, obras: {} };
       const obraKey = (n.obra || 'General').trim() || 'General';
       if (!grouped[clienteKey].obras[obraKey]) grouped[clienteKey].obras[obraKey] = [];
       grouped[clienteKey].obras[obraKey].push(n);
       const sal = saldo(n);
       grouped[clienteKey].totalPendiente += sal;
-      grouped[clienteKey].totalPagado += Math.max(0, (Number(n.total) || 0) - sal);
     });
 
     const clientesOrdenados = Object.values(grouped).sort((a, b) => b.totalPendiente - a.totalPendiente || a.cliente.localeCompare(b.cliente));
@@ -1018,7 +1166,7 @@
       return `
         <div class="nota-card ${vencida ? 'vencida' : ''} ${n.estado === 'pagada' ? 'pagada' : ''}">
           <div class="nota-top">
-            <span class="nota-cliente">${n.cliente || 'Cliente sin nombre'} <small class="nota-obra-pill">${n.obra || 'General'}</small></span>
+            <span class="nota-cliente">${esc(n.cliente || 'Cliente sin nombre')} <small class="nota-obra-pill">${esc(n.obra || 'General')}</small></span>
             <span class="nota-badge ${n.estado === 'pagada' ? 'badge-pagada' : vencida ? 'badge-vencida' : 'badge-pendiente'}">${n.estado === 'pagada' ? 'Pagada' : vencida ? 'Vencida' : 'Pendiente'}</span>
           </div>
           <div class="nota-info">
@@ -1026,14 +1174,15 @@
             <span>Total: <b>$${fmt(n.total, 2)}</b></span>
           </div>
           <div class="nota-info">
-            <span>Fecha: ${n.fecha || '—'}</span>
-            <span>Límite: ${n.fechaLimite || '—'}</span>
+            <span>Fecha: ${esc(n.fecha || '—')}</span>
+            <span>Límite: ${fechaLimiteISO ? fromInputDate(fechaLimiteISO) : 'sin fecha'}</span>
           </div>
-          ${n.abonos.length > 0 ? '<div class="abonos-lista">' + n.abonos.map((a, idx) => `<span>Abono ${a.fecha || '—'}: $${fmt(Number(a.monto) || 0, 2)} <button class="abono-edit-btn" onclick="editarAbono('${n.id}', ${idx})">Editar</button> <button class="abono-del-btn" onclick="eliminarAbono('${n.id}', ${idx})">×</button></span>`).join('') + '</div>' : ''}
+          ${n.abonos.length > 0 ? '<div class="abonos-lista">' + n.abonos.map((a, idx) => `<span>Abono ${esc(a.fecha || '—')}: $${fmt(Number(a.monto) || 0, 2)} <button class="abono-edit-btn" onclick="editarAbono('${n.id}', ${idx})">Editar</button> <button class="abono-del-btn" onclick="eliminarAbono('${n.id}', ${idx})">×</button></span>`).join('') + '</div>' : ''}
           <div class="nota-saldo">Saldo pendiente: <b>$${fmt(sal, 2)}</b></div>
           <div class="nota-acciones">
             ${n.estado !== 'pagada' ? `<button class="btn-accion btn-abonar" onclick="abonar('${n.id}')">Abonar</button>` : ''}
             ${n.estado !== 'pagada' ? `<button class="btn-accion btn-pagar" onclick="marcarPagada('${n.id}')">Marcar pagada</button>` : ''}
+            ${n.estado !== 'pagada' ? `<button class="btn-accion btn-fecha" onclick="cambiarFechaLimite('${n.id}')">Fecha límite</button>` : ''}
             <button class="btn-accion btn-eliminar" onclick="eliminarNota('${n.id}')">Eliminar</button>
           </div>
         </div>`;
@@ -1041,27 +1190,28 @@
 
     function renderClientes(targetEstado) {
       const cards = clientesOrdenados.map(cliente => {
+        let totalCliente = 0;
         const obrasHtml = Object.entries(cliente.obras)
           .map(([obra, items]) => {
             const filtradas = items.filter(n => targetEstado === 'pagada' ? n.estado === 'pagada' : n.estado !== 'pagada');
             if (!filtradas.length) return '';
             const obraTotal = filtradas.reduce((s, n) => s + (targetEstado === 'pagada' ? ((Number(n.total) || 0) - saldo(n)) : saldo(n)), 0);
+            totalCliente += obraTotal;
             return `
               <div class="obra-group">
                 <div class="obra-header">
-                  <span>${obra}</span>
+                  <span>${esc(obra)}</span>
                   <span>$${fmt(obraTotal, 2)}</span>
                 </div>
                 ${filtradas.sort((a,b)=>noteTimeValue(b)-noteTimeValue(a)).map(notaCard).join('')}
               </div>`;
           }).join('');
         if (!obrasHtml) return '';
-        const totalCliente = targetEstado === 'pagada' ? cliente.totalPagado : cliente.totalPendiente;
         return `
           <div class="cliente-group">
             <div class="cliente-header">
               <div>
-                <div class="cliente-nombre">${cliente.cliente}</div>
+                <div class="cliente-nombre">${esc(cliente.cliente)}</div>
                 <div class="cliente-sub">${Object.keys(cliente.obras).length} obra(s)</div>
               </div>
               <div class="cliente-total">$${fmt(totalCliente, 2)}</div>
@@ -1145,10 +1295,10 @@
 
     const renderRow = (h) => `
       <div class="hist-row hist-row-acciones">
-        <span class="hist-fecha">${h.fecha || '—'} ${h.hora || ''}</span>
-        <span>${h.insumo || '—'}</span>
-        <span>${h.cantidad || '—'}</span>
-        <span><span class="badge ${colors[h.mov] || 'badge-in'}">${h.mov}</span></span>
+        <span class="hist-fecha">${esc(h.fecha || '—')} ${esc(h.hora)}</span>
+        <span>${esc(h.insumo || '—')}</span>
+        <span>${esc(h.cantidad || '—')}</span>
+        <span><span class="badge ${colors[h.mov] || 'badge-in'}">${esc(h.mov)}</span></span>
         <span class="hist-actions">${h.editable ? `<button class="hist-btn" onclick="editarMovimiento('${h.id}')">Editar</button><button class="hist-btn hist-btn-danger" onclick="eliminarMovimiento('${h.id}')">Borrar</button>` : '<span class="hist-lock">Fijo</span>'}</span>
       </div>`;
 
@@ -1177,21 +1327,18 @@
   function gv(id) { return document.getElementById(id)?.value || ''; }
   function sv(id, v) { const el = document.getElementById(id); if (el) el.value = v; }
   function setVal(id, v) { const el = document.getElementById(id); if (el) el.textContent = v; }
+  let toastTimer = null;
   function toast(msg) {
     let t = document.getElementById('toast');
     if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
     t.textContent = msg; t.className = 'toast show';
-    setTimeout(() => t.className = 'toast', 2800);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.className = 'toast', 3200);
   }
 
+  window.gv = gv;
+  window.refreshDateInputs = refreshDateInputs;
   refreshDateInputs();
-  renderStorage();
-
-  function histSortValue(h = {}) {
-    const iso = h.fechaISO || toInputDate(h.fecha || '');
-    const time = h.hora || '00:00';
-    return new Date(`${iso || '1970-01-01'}T${time.length===5?time+':00':time}`).getTime() || 0;
-  }
 
   function normalizeHistItemForExport(id, h = {}) {
     return {
@@ -1237,6 +1384,7 @@
         .map(n => ({
           id: n.id,
           cliente: n.cliente || '',
+          obra: n.obra || '',
           producto: productLabel(n.producto),
           cantidad_piezas: Number(n.cant) || 0,
           precio_unitario: Number(n.precio) || 0,
@@ -1267,7 +1415,7 @@
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(notasRows), 'Notas');
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(abonosRows.length ? abonosRows : [{ nota_id:'', indice_abono:'', cliente:'', producto:'', fecha_abono:'', monto:'' }]), 'Abonos');
 
-      const filename = `inventario_tabirock_${new Date().toISOString().slice(0,10)}.xlsx`;
+      const filename = `inventario_tabirock_${hoyISO()}.xlsx`;
       XLSX.writeFile(wb, filename);
       toast('✓ Excel exportado.');
     } catch (e) {
@@ -1277,58 +1425,29 @@
   };
 
   // ── RECUPERACIÓN DE EMERGENCIA ───────────────────────────────
-  // Recalcula el inventario ignorando registros con effect inconsistente
+  // Recalcula el inventario sumando todos los movimientos del historial.
+  // Lo que importa es el total: el orden en que se capturaron no lo cambia.
   window.recuperarInventario = function() {
     if (!datosListos()) return;
     if (!requireSecurityPin('recuperar el inventario')) return;
-    const entries = getHistEntries();
-    const sorted = sortHistEntries(entries);
-    let next = { tabicon: 0, tabiqueChiquito: 0, cemento: 0, balastre: 0, confetillo: 0 };
-    let omitidos = 0;
-    for (const item of sorted) {
-      const ef = normalizeEffect(item.effect || {});
-      const candidate = applyEffect(next, ef);
-      // Si aplicar este effect deja algo negativo, lo omitimos (registro corrupto)
-      if (candidate.tabicon < 0 || candidate.tabiqueChiquito < 0 || candidate.cemento < 0 || candidate.balastre < 0 || candidate.confetillo < 0) {
-        omitidos++;
-        continue;
-      }
-      next = candidate;
+    const total = getHistEntries().reduce((t, h) => applyEffect(t, effectGuardado(h)), cloneInvState({}));
+    Object.keys(total).forEach(k => { total[k] = Math.round(total[k] * 1e6) / 1e6; });
+    const linea = (nombre, k, dec) => nombre + ': ' + fmt(inv[k], dec) + ' → ' + fmt(total[k], dec);
+    const resumen = [linea('Tabicón', 'tabicon', 0), linea('Tabique chiquito', 'tabiqueChiquito', 0), linea('Cemento', 'cemento', 0), linea('Balastre m³', 'balastre', 2), linea('Confetillo m³', 'confetillo', 2)].join('\n');
+    if (Object.values(total).some(v => v < 0)) {
+      alert('No se cambió nada. Según el historial, algo quedaría negativo:\n\n' + resumen + '\n\nFalta registrar alguna entrada o producción, o hay una salida de más.');
+      return;
     }
-    if (confirm(`Inventario recalculado:\n\nTabicones: ${next.tabicon}\nCemento: ${next.cemento} bultos\nBalastre: ${next.balastre.toFixed(2)} m³\nConfetillo: ${next.confetillo.toFixed(2)} m³\n\nSe omitieron ${omitidos} registros inconsistentes.\n\n¿Guardar este inventario en Firebase?`)) {
-      saveInvState(next);
-      toast('✓ Inventario recuperado y guardado. Revisa el historial para corregir registros omitidos.');
+    if (confirm('Inventario actual → según el historial:\n\n' + resumen + '\n\n¿Guardar los números de la derecha?')) {
+      guardarCambios({ inventario: total }, '✓ Inventario recuperado y guardado.');
     }
   };
 
   window.borrarTodoFirebase = function() {
-    const password = prompt('Escribe la contraseña para borrar todo:');
-    if (password === null) return;
-    if (password !== 'Tabirock') {
-      toast('Contraseña incorrecta.');
-      return;
-    }
-    const second = confirm('Esto borrará TODO en Firebase: inventario, historial y notas. ¿Continuar?');
-    if (!second) return;
-    remove(ref(db))
-      .then(() => {
-        inv = cloneInvState({});
-        historial = {};
-        notas = {};
-        renderDashboard();
-        renderHistorial();
-        renderNotas();
-        renderStorage();
-        toast('✓ Firebase borrado por completo.');
-      })
-      .catch(err => {
-        console.error(err);
-        toast('No se pudo borrar Firebase.');
-      });
+    if (!requireSecurityPin('borrar TODO')) return;
+    if (!confirm('Esto borrará TODO en Firebase: inventario, historial y notas. No se puede deshacer. ¿Continuar?')) return;
+    guardarCambios({ inventario: null, historial: null, notas: null }, '✓ Se borraron inventario, historial y notas.');
   };
-
-  window._appReady = true;
-  setTimeout(() => { if (window.setEntradaCategoria) setEntradaCategoria('cemento'); }, 30);
 </script>
 
 <style>
@@ -1380,6 +1499,20 @@
   .header h1 { font-size: 17px; font-weight: 600; letter-spacing: -0.3px; }
   .header p { font-size: 11px; opacity: 0.65; margin-top: 2px; }
   .sync-dot { flex: none; margin-left: 10px; width: 8px; height: 8px; border-radius: 50%; background: #52b788; }
+
+  .sync-dot.en-espera { background: #f4a261; }
+  .sync-dot.sin-red { background: #e63946; }
+  .conexion { position: fixed; left: 0; right: 0; bottom: calc(60px + env(safe-area-inset-bottom, 0px)); z-index: 99; background: var(--red); color: #fff; font-size: 12px; font-weight: 600; text-align: center; padding: 7px 12px; }
+
+  /* Inicio de sesión */
+  .login { position: fixed; inset: 0; z-index: 200; background: var(--accent-dark); display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .login .form-box { width: 100%; max-width: 360px; margin: 0; padding: 22px; }
+  .login .form-group { margin-bottom: 12px; }
+  .login .form-group input { font-size: 16px; }
+  .login .btn { width: 100%; }
+  .login-link { display: block; margin: 14px auto 0; background: none; border: none; font: 500 13px 'Sora', sans-serif; color: var(--accent); cursor: pointer; }
+  .login-msg { font-size: 13px; color: var(--text2); text-align: center; margin: 12px 0; }
+  .login-msg:empty { display: none; }
 
   /* Barra de navegación inferior */
   .nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 100; display: flex; justify-content: center; background: var(--surface); border-top: 1px solid var(--border); padding: 0 4px env(safe-area-inset-bottom, 0px); }
@@ -1436,6 +1569,7 @@
   .btn-danger { background: var(--red); color: white; }
   .btn-warning { background: var(--amber); color: white; }
   .btn-primary:active, .btn-danger:active, .btn-warning:active { transform: scale(0.97); }
+  .btn-sec { background: var(--surface); color: var(--text2); border: 1px solid var(--border); }
   .btn-row { margin-top: 14px; display: flex; gap: 8px; }
   .panel-actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; }
   .panel-actions .btn { flex:1 1 220px; }
@@ -1455,6 +1589,15 @@
   .hist-filter-btn { padding: 7px 12px; border-radius: 20px; border: 1px solid var(--border); background: var(--surface); color: var(--text2); font-family: 'Sora', sans-serif; font-size: 12px; font-weight: 600; cursor: pointer; }
   .hist-filter-btn.active { background: var(--accent-dark); color: white; border-color: transparent; }
   .hist-sort-btn { margin-left: auto; background: var(--surface2); border-color: var(--accent-dark); color: var(--accent-dark); font-weight: 600; }
+  @media (max-width: 600px) {
+    .hist-header { display: none; }
+    .hist-row { grid-template-columns: 1fr auto; gap: 5px 10px; }
+    .hist-row > :nth-child(1) { grid-area: 1 / 1; }
+    .hist-row > :nth-child(4) { grid-area: 1 / 2; justify-self: end; }
+    .hist-row > :nth-child(2) { grid-area: 2 / 1 / auto / 3; font-weight: 600; overflow-wrap: anywhere; }
+    .hist-row > :nth-child(3) { grid-area: 3 / 1 / auto / 3; }
+    .hist-row > :nth-child(5) { grid-area: 4 / 1 / auto / 3; }
+  }
   .hist-group + .hist-group { border-top: 1px solid var(--border); }
   .hist-group-title { padding: 11px 14px; background: var(--surface2); font-size: 12px; font-weight: 700; color: var(--accent-dark); display: flex; justify-content: space-between; align-items: center; }
   .hist-group-title span { color: var(--text3); font-weight: 600; }
@@ -1483,6 +1626,7 @@
   .btn-accion { padding: 7px 14px; border-radius: var(--radius-sm); font-family: 'Sora', sans-serif; font-size: 12px; font-weight: 600; cursor: pointer; border: 1px solid; transition: all 0.15s; }
   .btn-abonar { background: var(--blue-light); color: var(--blue); border-color: #90caf9; }
   .btn-pagar { background: var(--accent-light); color: var(--accent-dark); border-color: #95d5b2; }
+  .btn-fecha { background: var(--surface2); color: var(--text2); border-color: var(--border); }
   .btn-eliminar { background: var(--red-light); color: var(--red); border-color: #f5c6c2; }
   .abonos-lista { font-size: 12px; color: var(--text3); margin: 6px 0; display: flex; flex-wrap: wrap; gap: 6px; }
   .abonos-lista span { background: var(--surface2); padding: 2px 8px; border-radius: 20px; }
@@ -1516,7 +1660,7 @@
   .empty { text-align: center; padding: 28px; font-size: 13px; color: var(--text3); }
 
   /* Toast */
-  .toast { position: fixed; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%) translateY(20px); background: var(--accent-dark); color: white; padding: 11px 22px; border-radius: 40px; font-size: 13px; font-weight: 500; opacity: 0; transition: all 0.25s; pointer-events: none; white-space: nowrap; z-index: 9999; }
+  .toast { position: fixed; bottom: calc(100px + env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%) translateY(20px); background: var(--accent-dark); color: white; padding: 11px 22px; border-radius: 40px; font-size: 13px; font-weight: 500; opacity: 0; transition: all 0.25s; pointer-events: none; width: max-content; max-width: calc(100vw - 32px); text-align: center; z-index: 9999; }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 </style>
 </head>
@@ -1533,7 +1677,22 @@
     <h1>Inventario de Tabiques</h1>
     <p>Tabicón · Tabique chiquito · Ventas · Créditos</p>
   </div>
-  <div class="sync-dot" title="Conectado"></div>
+  <div class="sync-dot en-espera" id="sync-dot" title="Conectando"></div>
+</div>
+<div class="conexion" id="conexion" role="status" style="display:none"></div>
+
+<div class="login" id="login">
+  <div class="form-box">
+    <div class="form-title">Inventario Tabi-Rock</div>
+    <form id="login-form" style="display:none" onsubmit="iniciarSesion(event)">
+      <div class="form-group"><label for="login-correo">Correo</label><input type="email" id="login-correo" autocomplete="username" required></div>
+      <div class="form-group"><label for="login-clave">Contraseña</label><input type="password" id="login-clave" autocomplete="current-password" required></div>
+      <button class="btn btn-primary" id="login-btn" type="submit">Entrar</button>
+      <button class="login-link" type="button" onclick="olvideClave()">Olvidé mi contraseña</button>
+    </form>
+    <div class="login-msg" id="login-msg" role="alert">Cargando…</div>
+    <button class="btn btn-primary" id="login-salir" type="button" style="display:none" onclick="cerrarSesion()">Usar otra cuenta</button>
+  </div>
 </div>
 
 <nav class="nav" aria-label="Secciones">
@@ -1560,7 +1719,7 @@
     </div>
     <div class="section-title">Capacidad de producción</div>
     <div class="cards">
-      <div class="card"><div class="card-label">Piezas posibles</div><div class="card-value" id="cap-cemento">—</div><div class="card-unit">con cemento actual</div></div>
+      <div class="card"><div class="card-label">Piezas posibles</div><div class="card-value" id="cap-cemento">—</div><div class="card-unit">con todo el material</div></div>
       <div class="card"><div class="card-label">Balastre alcanza</div><div class="card-value" id="cap-balastre">—</div><div class="card-unit">bultos de cemento</div></div>
       <div class="card"><div class="card-label">Confetillo alcanza</div><div class="card-value" id="cap-confetillo">—</div><div class="card-unit">bultos de cemento</div></div>
       <div class="card"><div class="card-label">Notas por cobrar</div><div class="card-value" id="val-notas-pendientes">—</div><div class="card-unit" id="val-monto-pendiente">clientes</div></div>
@@ -1571,6 +1730,8 @@
       <button class="btn btn-primary" onclick="exportarTodoExcel()">Exportar todo a Excel</button>
       <button class="btn btn-warning" onclick="recuperarInventario()">🔧 Recuperar inventario</button>
       <button class="btn btn-danger" onclick="borrarTodoFirebase()">Borrar todo Firebase</button>
+      <button class="btn btn-sec" onclick="cambiarPin()">Cambiar PIN</button>
+      <button class="btn btn-sec" onclick="cerrarSesion()">Cerrar sesión</button>
     </div>
   </div>
 
@@ -1716,6 +1877,10 @@
         <div class="form-group">
           <label>Fecha de venta</label>
           <input type="date" id="venta-fecha">
+        </div>
+        <div class="form-group full">
+          <label>Fecha límite de pago</label>
+          <input type="date" id="venta-limite">
         </div>
         <div class="form-group full">
           <label>Nota</label>
