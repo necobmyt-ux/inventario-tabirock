@@ -18,7 +18,7 @@
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-  import { getDatabase, ref, push, onValue, update, increment } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+  import { getDatabase, ref, push, onValue, update, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
 
   // ⬇️ REEMPLAZA ESTO CON TUS DATOS DE FIREBASE
   const firebaseConfig = {
@@ -36,7 +36,7 @@
 
   // Estado global
   let inv = { tabicon: 0, tabiqueChiquito: 0, cemento: 0, balastre: 0, confetillo: 0 };
-  let invGuardado = null; // inventario tal como está en Firebase
+  let invGuardado = null; // inventario sin normalizar
   const cargado = { inventario: false, historial: false, notas: false, pin: false };
   let historial = {};
   let notas = {};
@@ -46,37 +46,242 @@
   let pinGuardado = null; // vive en Firebase, no en este código
   let conectado = false;
   let conexionRevisada = false;
-  let pendientes = 0; // cambios que Firebase aún no confirma
 
-  // ── Inventario ──────────────────────────────────────────────
-  onValue(ref(db, 'inventario'), snap => {
-    invGuardado = snap.val();
+  // ── Datos: copia de Firebase + cambios por subir ────────────
+  // `base` es lo último que confirmó Firebase. `cola` son los cambios hechos
+  // en este celular que aún no se suben. Las dos se guardan en el teléfono,
+  // y lo que se ve en pantalla es siempre base + cola.
+  let base = { inventario: null, historial: null, notas: null, pin: null };
+  let cola = [];
+  let marcasViejas = []; // marcas de cambios ya terminados, por borrar
+  let fresco = false; // ya llegó el inventario de Firebase en esta sesión
+
+  const canal = 'BroadcastChannel' in window ? new BroadcastChannel('tabirock') : null;
+  const bd = new Promise((ok, mal) => {
+    const r = indexedDB.open('tabirock', 1);
+    r.onupgradeneeded = () => {
+      r.result.createObjectStore('base');
+      r.result.createObjectStore('cola', { keyPath: 'n', autoIncrement: true });
+    };
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => mal(r.error);
+  });
+  bd.catch(err => console.error(err));
+
+  async function enTelefono(trabajo) {
+    const t = (await bd).transaction(['base', 'cola'], 'readwrite');
+    const r = trabajo(t.objectStore('base'), t.objectStore('cola'));
+    await new Promise((ok, mal) => { t.oncomplete = ok; t.onerror = t.onabort = () => mal(t.error); });
+    return r?.result;
+  }
+
+  function aplicarCambio(raiz, ruta, valor) {
+    const partes = ruta.split('/');
+    const final = partes.pop();
+    let nodo = raiz;
+    for (const p of partes) {
+      if (Array.isArray(nodo[p])) nodo[p] = { ...nodo[p] };
+      if (nodo[p] === null || typeof nodo[p] !== 'object') nodo[p] = {};
+      nodo = nodo[p];
+    }
+    const suma = valor?.['.sv']?.increment;
+    if (suma !== undefined) nodo[final] = (Number(nodo[final]) || 0) + suma;
+    else if (valor === null) delete nodo[final];
+    else nodo[final] = structuredClone(valor);
+  }
+
+  function mueveInventario(op) { return Object.keys(op.cambios).some(ruta => ruta.startsWith('inventario/')); }
+  function yaEnBase(op) { return !!base.inventario?._ops?.[op.id]; }
+  function porSubir() { return cola.filter(op => !op.confirmado).length; }
+
+  function recalcular() {
+    let vista = { inventario: base.inventario, historial: base.historial, notas: base.notas, config: { pin: base.pin } };
+    if (cola.length) {
+      vista = structuredClone(vista);
+      cola.forEach(op => Object.entries(op.cambios).forEach(([ruta, valor]) => {
+        // Si Firebase ya lo incluyó, no se suma dos veces
+        if (ruta.startsWith('inventario/') && yaEnBase(op)) return;
+        aplicarCambio(vista, ruta, valor);
+      }));
+    }
+    invGuardado = vista.inventario;
     inv = cloneInvState(invGuardado || {});
-    cargado.inventario = true;
-    renderDashboard();
+    historial = vista.historial || {};
+    notas = vista.notas || {};
+    pinGuardado = vista.config?.pin || null;
+    if (cargado.inventario) renderDashboard();
+    if (cargado.historial) renderHistorial();
+    if (cargado.notas) renderNotas();
     renderStorage();
-  }, sinPermiso);
+    renderConexion();
+  }
 
-  onValue(ref(db, 'historial'), snap => {
-    historial = snap.val() || {};
-    cargado.historial = true;
-    renderHistorial();
-    renderDashboard();
-    renderStorage();
-  }, sinPermiso);
+  function alLlegar(parte, valor) {
+    base[parte] = valor;
+    cargado[parte] = true;
+    if (parte === 'inventario') fresco = true;
+    enTelefono(b => b.put(valor, parte)).catch(err => console.error(err));
+    recalcular();
+    limpiarConfirmados();
+    subirCola();
+  }
 
-  onValue(ref(db, 'notas'), snap => {
-    notas = snap.val() || {};
-    cargado.notas = true;
-    renderNotas();
-    renderDashboard();
-    renderStorage();
-  }, sinPermiso);
+  // Un cambio subido sale de la cola hasta que ya se ve en los datos de Firebase
+  async function limpiarConfirmados() {
+    const listos = cola.filter(op => op.confirmado && (!mueveInventario(op) || (fresco && (yaEnBase(op) || Date.now() - op.confirmado > 10000))));
+    if (!listos.length) return;
+    const ids = listos.map(op => op.id);
+    cola = cola.filter(op => !ids.includes(op.id));
+    marcasViejas.push(...listos.filter(mueveInventario).map(op => op.id));
+    try {
+      await enTelefono((b, c) => {
+        ['inventario', 'historial', 'notas', 'pin'].forEach(parte => { if (cargado[parte]) b.put(base[parte], parte); });
+        b.put(marcasViejas, 'marcas');
+        listos.forEach(op => c.delete(op.n));
+      });
+      canal?.postMessage('cola');
+    } catch (err) { console.error(err); }
+    recalcular();
+  }
 
-  onValue(ref(db, 'config/pin'), snap => { pinGuardado = snap.val(); cargado.pin = true; }, err => { console.error(err); pinBloqueado = true; });
+  async function leerCola() {
+    cola = await enTelefono((b, c) => c.getAll());
+    recalcular();
+  }
+  if (canal) canal.onmessage = () => leerCola().catch(err => console.error(err));
 
-  onValue(ref(db, '.info/connected'), snap => { conectado = !!snap.val(); renderConexion(); });
+  // Sube los cambios en orden, uno por uno. El candado evita que dos
+  // ventanas de la app suban lo mismo.
+  let subiendo = false;
+  async function subirCola() {
+    if (subiendo || !porSubir() || !conectado) return;
+    subiendo = true;
+    let fallo = false;
+    try {
+      if (navigator.locks) await navigator.locks.request('tabirock-cola', subirPendientes);
+      else await subirPendientes();
+    } catch (err) {
+      console.error(err); // sin red: se reintenta después
+      fallo = true;
+    }
+    subiendo = false;
+    renderConexion();
+    if (!fallo && porSubir()) subirCola();
+  }
+
+  async function subirPendientes() {
+    await leerCola();
+    const total = porSubir();
+    let op, ultimo = '';
+    while ((op = cola.find(o => !o.confirmado))) {
+      if (!op.enviado) {
+        op.enviado = Date.now();
+        await enTelefono((b, c) => c.put(op));
+      }
+      try {
+        await subirCambio(op);
+      } catch (err) {
+        if (!/permission|invalid/i.test(err.code + ' ' + err.message)) throw err;
+        await rechazado(op, err);
+        continue;
+      }
+      op.confirmado = Date.now();
+      ultimo = op.mensaje;
+      const guardar = op;
+      await enTelefono((b, c) => c.put(guardar));
+      cola = cola.map(o => o.id === guardar.id ? guardar : o);
+      renderConexion();
+    }
+    if (ultimo) toast(total > 1 ? '✓ Se subieron ' + total + ' cambios.' : ultimo);
+    limpiarConfirmados();
+    setTimeout(limpiarConfirmados, 11000);
+  }
+
+  // Se puede repetir sin riesgo: escribir lo mismo otra vez no cambia nada, y
+  // el inventario lleva una marca por cambio para no sumarlo dos veces.
+  async function subirCambio(op) {
+    const otros = Object.fromEntries(Object.entries(op.cambios).filter(([ruta]) => !ruta.startsWith('inventario/')));
+    if (Object.keys(otros).length) await update(ref(db), otros);
+    if (!mueveInventario(op)) return;
+    const borrar = [...marcasViejas];
+    await runTransaction(ref(db, 'inventario'), actual => {
+      if (actual?._ops?.[op.id]) return; // ya se había aplicado
+      const nuevo = { inventario: structuredClone(actual) || {} };
+      Object.entries(op.cambios).forEach(([ruta, valor]) => {
+        if (ruta.startsWith('inventario/')) aplicarCambio(nuevo, ruta, valor);
+      });
+      nuevo.inventario._ops = { ...nuevo.inventario._ops, [op.id]: Date.now() };
+      borrar.forEach(id => delete nuevo.inventario._ops[id]);
+      return nuevo.inventario;
+    }, { applyLocally: false });
+    marcasViejas = marcasViejas.filter(id => !borrar.includes(id));
+  }
+
+  async function rechazado(op, err) {
+    console.error('Firebase rechazó el cambio', err, op);
+    await enTelefono((b, c) => c.delete(op.n));
+    cola = cola.filter(o => o.id !== op.id);
+    recalcular();
+    const mov = Object.entries(op.cambios).find(([ruta, v]) => ruta.startsWith('historial/') && v?.mov)?.[1];
+    alert('⚠ NO se guardó' + (mov ? ': ' + mov.mov + ' · ' + mov.insumo + ' · ' + mov.cantidad : ' un cambio') + '.\nFirebase no lo permitió. Anótalo y vuelve a registrarlo.');
+  }
+
+  // Guarda todos los cambios juntos (o entran todos o ninguno): primero en
+  // el teléfono y luego en Firebase
+  async function guardarCambios(cambios, mensaje) {
+    const op = { id: push(ref(db)).key, cambios: JSON.parse(JSON.stringify(cambios)), mensaje: mensaje || '', creado: Date.now() };
+    try {
+      op.n = await enTelefono((b, c) => c.add(op));
+    } catch (err) {
+      console.error(err);
+      alert('⚠ NO se guardó: el teléfono no permite guardar datos. Revisa el espacio o sal del modo privado.');
+      return;
+    }
+    if (!cola.some(o => o.id === op.id)) cola.push(op);
+    canal?.postMessage('cola');
+    recalcular();
+    const aviso = () => { if (cola.some(o => o.id === op.id && !o.confirmado)) toast('Guardado en este celular. Se subirá al volver el internet.'); };
+    if (conectado) setTimeout(aviso, 6000); else aviso();
+    subirCola();
+  }
+
+  // Lo que ya está en Firebase solo se edita o borra con internet, porque otra
+  // persona pudo cambiarlo. Lo que sigue en este celular sí se puede corregir.
+  function puedeModificar(ruta) {
+    if (conectado && fresco) return true;
+    if (cola.some(op => !op.enviado && op.cambios[ruta])) return true;
+    toast('Para editar o borrar algo ya subido necesitas internet.');
+    return false;
+  }
+
+  function soloConInternet() {
+    if (conectado && fresco && !porSubir()) return true;
+    toast('Para esto necesitas internet y no tener cambios por subir.');
+    return false;
+  }
+
+  async function iniciarDatos() {
+    try {
+      const partes = ['inventario', 'historial', 'notas', 'pin'];
+      for (const parte of partes) {
+        const valor = await enTelefono(b => b.get(parte));
+        if (valor !== undefined) { base[parte] = valor; cargado[parte] = true; }
+      }
+      marcasViejas = (await enTelefono(b => b.get('marcas'))) || [];
+      await leerCola();
+    } catch (err) { console.error(err); }
+
+    onValue(ref(db, 'inventario'), snap => alLlegar('inventario', snap.val()), sinPermiso);
+    onValue(ref(db, 'historial'), snap => alLlegar('historial', snap.val()), sinPermiso);
+    onValue(ref(db, 'notas'), snap => alLlegar('notas', snap.val()), sinPermiso);
+    onValue(ref(db, 'config/pin'), snap => alLlegar('pin', snap.val()), err => { console.error(err); pinBloqueado = true; });
+    onValue(ref(db, '.info/connected'), snap => { conectado = !!snap.val(); renderConexion(); if (conectado) subirCola(); });
+  }
+
   setTimeout(() => { conexionRevisada = true; renderConexion(); }, 4000);
+  setInterval(() => { limpiarConfirmados(); subirCola(); }, 30000);
+  window.addEventListener('online', subirCola);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) subirCola(); });
 
   function sinPermiso(err) {
     console.error(err);
@@ -88,15 +293,14 @@
     const dot = document.getElementById('sync-dot');
     const aviso = document.getElementById('conexion');
     const sinRed = !conectado && conexionRevisada;
-    dot.className = 'sync-dot' + (conectado && !pendientes ? '' : sinRed ? ' sin-red' : ' en-espera');
-    dot.title = conectado ? (pendientes ? 'Guardando…' : 'Conectado') : 'Sin conexión';
+    const faltan = porSubir();
+    dot.className = 'sync-dot' + (conectado && !faltan ? '' : sinRed ? ' sin-red' : ' en-espera');
+    dot.title = conectado ? (faltan ? 'Subiendo…' : 'Conectado') : 'Sin conexión';
     aviso.style.display = sinRed ? 'block' : 'none';
-    aviso.textContent = pendientes
-      ? 'Sin conexión · ' + pendientes + ' cambio(s) sin guardar. No cierres la app.'
-      : 'Sin conexión';
+    aviso.textContent = faltan
+      ? 'Sin internet · ' + faltan + ' cambio(s) por subir'
+      : 'Sin internet · puedes seguir registrando';
   }
-
-  window.addEventListener('beforeunload', ev => { if (pendientes > 0) ev.preventDefault(); });
 
   // Evita que un texto escrito por alguien se interprete como código
   function esc(v) {
@@ -183,8 +387,12 @@
   // No permitir movimientos hasta conocer los datos reales de Firebase
   function datosListos() {
     if (cargado.inventario && cargado.historial && cargado.notas) return true;
-    toast('Espera: los datos aún se están cargando.');
+    toast(sinDatosMsg());
     return false;
+  }
+
+  function sinDatosMsg() {
+    return conexionRevisada && !conectado ? 'La primera vez necesitas internet para bajar los datos.' : 'Espera: los datos aún se están cargando.';
   }
 
   // Suma o resta en Firebase en vez de reescribir el inventario completo,
@@ -196,29 +404,9 @@
       if (!ef[k]) return;
       const actual = invGuardado?.[k];
       const formatoViejo = (actual != null && typeof actual !== 'number') || (k === 'tabicon' && actual == null && invGuardado?.tabicones != null);
-      cambios['inventario/' + k] = formatoViejo ? inv[k] + ef[k] : increment(ef[k]);
+      cambios['inventario/' + k] = formatoViejo ? inv[k] + ef[k] : { '.sv': { increment: ef[k] } };
     });
     return cambios;
-  }
-
-  // Guarda todos los cambios juntos (o entran todos o ninguno) y solo
-  // muestra el mensaje de éxito cuando Firebase lo confirma
-  function guardarCambios(cambios, mensaje) {
-    pendientes++;
-    renderConexion();
-    if (!conectado) toast('Sin conexión: se guardará al volver el internet. No cierres la app.');
-    const lento = conectado ? setTimeout(() => toast('Aún no se confirma. No cierres la app.'), 6000) : null;
-    return update(ref(db), cambios)
-      .then(() => { if (mensaje) toast(mensaje); })
-      .catch(err => {
-        console.error(err);
-        alert('⚠ NO se guardó el cambio. Revisa e intenta de nuevo.');
-      })
-      .finally(() => {
-        clearTimeout(lento);
-        pendientes = Math.max(0, pendientes - 1);
-        renderConexion();
-      });
   }
 
   function registrarMovimiento(payload, mensaje, otros = {}) {
@@ -319,6 +507,9 @@
     // Alertas
     const hoy = new Date(); hoy.setHours(0,0,0,0);
     let alertas = '';
+    Object.entries({ tabicon: 'Tabicón', tabiqueChiquito: 'Tabique chiquito', cemento: 'Cemento', balastre: 'Balastre', confetillo: 'Confetillo' }).forEach(([k, nombre]) => {
+      if (inv[k] < -0.005) alertas += alerta(nombre + ' en negativo: ' + fmt(inv[k], 2) + '. Se registró más salida de la que había; revisa el historial.');
+    });
     if (inv.cemento < 10) alertas += alerta('Cemento bajo: quedan ' + fmt(inv.cemento) + ' bultos.');
     if (inv.balastre < 5) alertas += alerta('Balastre bajo: ' + fmt(inv.balastre, 2) + ' m³ disponibles.');
     if (inv.confetillo < 5) alertas += alerta('Confetillo bajo: ' + fmt(inv.confetillo, 2) + ' m³ disponibles.');
@@ -587,8 +778,19 @@
     return iguales.length === 1 ? iguales[0][0] : null;
   }
 
+  // Cada abono se guarda por separado para que dos celulares no se pisen.
+  // Los anteriores venían en una lista; aquí se leen las dos formas.
+  function listaAbonos(n = {}) {
+    if (Array.isArray(n.abonos) && n.abonos.every(a => a?.key !== undefined)) return n.abonos;
+    const numero = k => /^\d+$/.test(k) ? Number(k) : Infinity;
+    return Object.entries(n.abonos || {})
+      .filter(([, a]) => a)
+      .map(([key, a]) => ({ ...a, key }))
+      .sort((a, b) => numero(a.key) - numero(b.key) || (a.key < b.key ? -1 : 1));
+  }
+
   function totalAbonado(n = {}) {
-    return (Array.isArray(n.abonos) ? n.abonos : []).reduce((t, a) => t + (Number(a.monto) || 0), 0);
+    return listaAbonos(n).reduce((t, a) => t + (Number(a.monto) || 0), 0);
   }
 
   window.registrarVenta = function() {
@@ -661,9 +863,11 @@
   function agregarAbono(nota, abono, extra, mensaje) {
     const histId = push(ref(db, 'historial')).key;
     const fecha = new Date().toLocaleDateString('es-MX', { day: '2-digit', month: '2-digit', year: '2-digit' });
-    const abonos = [...nota.abonos, { ...abono, fecha, histId }];
+    const key = push(ref(db, 'notas')).key;
+    const nuevo = { ...abono, fecha, histId };
+    const abonos = [...nota.abonos, { ...nuevo, key }];
     guardarCambios({
-      ['notas/' + nota.id + '/abonos']: abonos,
+      ['notas/' + nota.id + '/abonos/' + key]: nuevo,
       ['notas/' + nota.id + '/estado']: estadoConAbonos(nota, abonos),
       ['historial/' + histId]: crearHist('Abono', nota.cliente || 'Cliente', '$' + fmt(abono.monto, 2), 'Abono', extra)
     }, mensaje);
@@ -677,7 +881,7 @@
   // guardaban la liga: solo se usa si hay exactamente uno idéntico.
   function buscarHistDeAbono(nota, abono) {
     if (abono.histId) return historial[abono.histId] ? abono.histId : null;
-    const ligados = new Set(Object.values(notas).flatMap(n => (Array.isArray(n.abonos) ? n.abonos : []).map(a => a?.histId)).filter(Boolean));
+    const ligados = new Set(Object.values(notas).flatMap(n => listaAbonos(n).map(a => a.histId)).filter(Boolean));
     const iguales = Object.entries(historial).filter(([id, h]) =>
       h.mov === 'Abono' && !ligados.has(id) && h.insumo === nota.cliente &&
       h.cantidad === '$' + fmt(abono.monto, 2) && toInputDate(h.fecha) === toInputDate(abono.fecha)
@@ -697,8 +901,11 @@
     const abonos = [...nota.abonos];
     const histId = buscarHistDeAbono(nota, actual);
     abonos[index] = { ...actual, monto: nuevoMonto, ...(histId ? { histId } : {}) };
+    if (!puedeModificar('notas/' + id + '/abonos/' + actual.key)) return;
     if (totalAbonado({ abonos }) > nota.total + 0.005) { toast('Los abonos superarían el total de la nota ($' + fmt(nota.total, 2) + ').'); return; }
-    const cambios = { ['notas/' + id + '/abonos']: abonos, ['notas/' + id + '/estado']: estadoConAbonos(nota, abonos) };
+    const ruta = 'notas/' + id + '/abonos/' + actual.key;
+    const cambios = { [ruta + '/monto']: nuevoMonto, ['notas/' + id + '/estado']: estadoConAbonos(nota, abonos) };
+    if (histId) cambios[ruta + '/histId'] = histId;
     if (histId) cambios['historial/' + histId + '/cantidad'] = '$' + fmt(nuevoMonto, 2);
     guardarCambios(cambios, histId ? '✓ Abono actualizado.' : '✓ Abono actualizado. El historial conserva el monto anterior.');
   };
@@ -707,10 +914,11 @@
     if (!requireSecurityPin('borrar un abono')) return;
     const nota = normalizeNota(id, notas[id] || {});
     if (!nota.abonos[index]) return;
+    if (!puedeModificar('notas/' + id + '/abonos/' + nota.abonos[index].key)) return;
     if (!confirm('¿Borrar este abono?')) return;
     const histId = buscarHistDeAbono(nota, nota.abonos[index]);
     const abonos = nota.abonos.filter((a, i) => i !== index);
-    const cambios = { ['notas/' + id + '/abonos']: abonos, ['notas/' + id + '/estado']: estadoConAbonos(nota, abonos) };
+    const cambios = { ['notas/' + id + '/abonos/' + nota.abonos[index].key]: null, ['notas/' + id + '/estado']: estadoConAbonos(nota, abonos) };
     if (histId) cambios['historial/' + histId] = null;
     guardarCambios(cambios, histId ? '✓ Abono eliminado.' : '✓ Abono eliminado. El historial conserva el registro.');
   };
@@ -740,13 +948,14 @@
   }
 
   window.eliminarNota = function(id) {
+    if (!puedeModificar('notas/' + id)) return;
     if (!requireSecurityPin('eliminar esta nota')) return;
     if (confirm('¿Eliminar esta nota?')) guardarCambios({ ['notas/' + id]: null }, 'Nota eliminada.');
   };
 
   function pinDisponible() {
     if (cargado.pin) return true;
-    toast(pinBloqueado ? 'Firebase no permite leer el PIN. Revisa sus reglas.' : 'Espera: los datos aún se están cargando.');
+    toast(pinBloqueado ? 'Firebase no permite leer el PIN. Revisa sus reglas.' : sinDatosMsg());
     return false;
   }
 
@@ -766,6 +975,7 @@
   }
 
   function crearPin() {
+    if (!conectado) { toast('Para crear el PIN necesitas internet.'); return false; }
     const nuevo = prompt('PIN nuevo (mínimo 4 caracteres):');
     if (nuevo === null) return false;
     if (nuevo.trim().length < 4) { toast('El PIN debe tener al menos 4 caracteres.'); return false; }
@@ -782,7 +992,7 @@
   };
 
   function saldo(n) {
-    const abonado = (n.abonos || []).reduce((s, a) => s + (Number(a.monto) || 0), 0);
+    const abonado = totalAbonado(n);
     const total = Number(n?.total) || ((Number(n?.cant) || 0) * (Number(n?.precio) || 0));
     return Math.max(0, Math.round((total - abonado) * 100) / 100);
   }
@@ -798,7 +1008,7 @@
       cant: Number(n.cant) || 0,
       precio: Number(n.precio) || 0,
       total,
-      abonos: Array.isArray(n.abonos) ? n.abonos : [],
+      abonos: listaAbonos(n),
       fecha: n.fecha || '',
       fechaLimite: n.fechaLimite || '',
       estado: estadoReal
@@ -928,6 +1138,7 @@
 
   window.editarMovimiento = function(id) {
     if (!datosListos()) return;
+    if (!puedeModificar('historial/' + id)) return;
     if (!requireSecurityPin('editar este movimiento')) return;
     const item = historial[id];
     if (!item) return;
@@ -1050,6 +1261,7 @@
 
   window.eliminarMovimiento = function(id) {
     if (!datosListos()) return;
+    if (!puedeModificar('historial/' + id)) return;
     if (!requireSecurityPin('borrar este movimiento')) return;
     const item = historial[id];
     if (!item) return;
@@ -1283,6 +1495,9 @@
   window.gv = gv;
   window.refreshDateInputs = refreshDateInputs;
   refreshDateInputs();
+  iniciarDatos();
+  navigator.storage?.persist?.().catch(() => {});
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(err => console.error(err));
 
   function normalizeHistItemForExport(id, h = {}) {
     return {
@@ -1373,6 +1588,7 @@
   // Lo que importa es el total: el orden en que se capturaron no lo cambia.
   window.recuperarInventario = function() {
     if (!datosListos()) return;
+    if (!soloConInternet()) return;
     if (!requireSecurityPin('recuperar el inventario')) return;
     const total = getHistEntries().reduce((t, h) => applyEffect(t, effectGuardado(h)), cloneInvState({}));
     Object.keys(total).forEach(k => { total[k] = Math.round(total[k] * 1e6) / 1e6; });
@@ -1383,14 +1599,19 @@
       return;
     }
     if (confirm('Inventario actual → según el historial:\n\n' + resumen + '\n\n¿Guardar los números de la derecha?')) {
-      guardarCambios({ inventario: total }, '✓ Inventario recuperado y guardado.');
+      guardarCambios({ ...ponerInventario(total), 'inventario/tabicones': null }, '✓ Inventario recuperado y guardado.');
     }
   };
 
+  function ponerInventario(valores, vacio = 0) {
+    return Object.fromEntries(Object.keys(normalizeEffect({})).map(k => ['inventario/' + k, valores[k] ?? vacio]));
+  }
+
   window.borrarTodoFirebase = function() {
+    if (!soloConInternet()) return;
     if (!requireSecurityPin('borrar TODO')) return;
     if (!confirm('Esto borrará TODO en Firebase: inventario, historial y notas. No se puede deshacer. ¿Continuar?')) return;
-    guardarCambios({ inventario: null, historial: null, notas: null }, '✓ Se borraron inventario, historial y notas.');
+    guardarCambios({ ...ponerInventario({}, null), 'inventario/tabicones': null, historial: null, notas: null }, '✓ Se borraron inventario, historial y notas.');
   };
 </script>
 
