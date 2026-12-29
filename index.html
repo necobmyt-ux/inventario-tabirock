@@ -19,7 +19,6 @@
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
   import { getDatabase, ref, push, onValue, update, increment } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
-  import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
   // ⬇️ REEMPLAZA ESTO CON TUS DATOS DE FIREBASE
   const firebaseConfig = {
@@ -34,7 +33,6 @@
 
   const app = initializeApp(firebaseConfig);
   const db = getDatabase(app);
-  const auth = getAuth(app);
 
   // Estado global
   let inv = { tabicon: 0, tabiqueChiquito: 0, cemento: 0, balastre: 0, confetillo: 0 };
@@ -44,106 +42,46 @@
   let notas = {};
   let entradaCategoria = 'cemento';
   let notasSearch = '';
+  let pinBloqueado = false;
   let pinGuardado = null; // vive en Firebase, no en este código
   let conectado = false;
+  let conexionRevisada = false;
   let pendientes = 0; // cambios que Firebase aún no confirma
 
   // ── Inventario ──────────────────────────────────────────────
-  function escucharDatos() {
-    onValue(ref(db, 'inventario'), snap => {
-      invGuardado = snap.val();
-      inv = cloneInvState(invGuardado || {});
-      cargado.inventario = true;
-      renderDashboard();
-      renderStorage();
-    }, sinPermiso);
+  onValue(ref(db, 'inventario'), snap => {
+    invGuardado = snap.val();
+    inv = cloneInvState(invGuardado || {});
+    cargado.inventario = true;
+    renderDashboard();
+    renderStorage();
+  }, sinPermiso);
 
-    onValue(ref(db, 'historial'), snap => {
-      historial = snap.val() || {};
-      cargado.historial = true;
-      renderHistorial();
-      renderDashboard();
-      renderStorage();
-    }, sinPermiso);
+  onValue(ref(db, 'historial'), snap => {
+    historial = snap.val() || {};
+    cargado.historial = true;
+    renderHistorial();
+    renderDashboard();
+    renderStorage();
+  }, sinPermiso);
 
-    onValue(ref(db, 'notas'), snap => {
-      notas = snap.val() || {};
-      cargado.notas = true;
-      renderNotas();
-      renderDashboard();
-      renderStorage();
-    }, sinPermiso);
+  onValue(ref(db, 'notas'), snap => {
+    notas = snap.val() || {};
+    cargado.notas = true;
+    renderNotas();
+    renderDashboard();
+    renderStorage();
+  }, sinPermiso);
 
-    onValue(ref(db, 'config/pin'), snap => { pinGuardado = snap.val(); cargado.pin = true; }, sinPermiso);
+  onValue(ref(db, 'config/pin'), snap => { pinGuardado = snap.val(); cargado.pin = true; }, err => { console.error(err); pinBloqueado = true; });
 
-    onValue(ref(db, '.info/connected'), snap => { conectado = !!snap.val(); renderConexion(); });
-    setTimeout(() => { conexionRevisada = true; renderConexion(); }, 4000);
-  }
-
-  // ── Sesión ──────────────────────────────────────────────────
-  let escuchando = false;
-  let conexionRevisada = false;
-
-  function loginMsg(msg) { setVal('login-msg', msg); }
+  onValue(ref(db, '.info/connected'), snap => { conectado = !!snap.val(); renderConexion(); });
+  setTimeout(() => { conexionRevisada = true; renderConexion(); }, 4000);
 
   function sinPermiso(err) {
     console.error(err);
-    document.getElementById('login').style.display = 'flex';
-    document.getElementById('login-form').style.display = 'none';
-    document.getElementById('login-salir').style.display = 'block';
-    loginMsg('Esta cuenta no tiene permiso para ver el inventario.');
+    alert('Firebase no permitió leer los datos. Revisa las reglas de la base de datos.');
   }
-
-  onAuthStateChanged(auth, user => {
-    if (user) {
-      document.getElementById('login').style.display = 'none';
-      if (!escuchando) { escuchando = true; escucharDatos(); }
-    } else if (escuchando) {
-      location.reload(); // borra de la pantalla los datos de la sesión anterior
-    } else {
-      document.getElementById('login-form').style.display = 'block';
-      loginMsg('');
-    }
-  });
-
-  window.iniciarSesion = async function(ev) {
-    ev.preventDefault();
-    const btn = document.getElementById('login-btn');
-    btn.disabled = true;
-    loginMsg('Entrando…');
-    try {
-      await signInWithEmailAndPassword(auth, gv('login-correo').trim(), gv('login-clave'));
-      sv('login-clave', '');
-    } catch (err) {
-      console.error(err);
-      const mensajes = {
-        'auth/network-request-failed': 'Sin internet. Intenta de nuevo.',
-        'auth/too-many-requests': 'Demasiados intentos. Espera unos minutos.',
-        'auth/operation-not-allowed': 'Falta activar el acceso con correo en Firebase.',
-        'auth/configuration-not-found': 'Falta activar el acceso con correo en Firebase.'
-      };
-      loginMsg(mensajes[err.code] || 'Correo o contraseña incorrectos.');
-    }
-    btn.disabled = false;
-  };
-
-  window.olvideClave = async function() {
-    const correo = gv('login-correo').trim();
-    if (!correo) { loginMsg('Escribe primero tu correo.'); return; }
-    try {
-      await sendPasswordResetEmail(auth, correo);
-      loginMsg('Si la cuenta existe, te llegará un correo para cambiar la contraseña.');
-    } catch (err) {
-      console.error(err);
-      loginMsg('No se pudo enviar el correo. Revisa la dirección.');
-    }
-  };
-
-  window.cerrarSesion = function() {
-    if (pendientes > 0 && !confirm('Hay cambios sin guardar que se perderán. ¿Cerrar sesión?')) return;
-    pendientes = 0;
-    signOut(auth);
-  };
 
   // ── Conexión ────────────────────────────────────────────────
   function renderConexion() {
@@ -244,7 +182,7 @@
 
   // No permitir movimientos hasta conocer los datos reales de Firebase
   function datosListos() {
-    if (cargado.inventario && cargado.historial && cargado.notas && cargado.pin) return true;
+    if (cargado.inventario && cargado.historial && cargado.notas) return true;
     toast('Espera: los datos aún se están cargando.');
     return false;
   }
@@ -806,8 +744,14 @@
     if (confirm('¿Eliminar esta nota?')) guardarCambios({ ['notas/' + id]: null }, 'Nota eliminada.');
   };
 
+  function pinDisponible() {
+    if (cargado.pin) return true;
+    toast(pinBloqueado ? 'Firebase no permite leer el PIN. Revisa sus reglas.' : 'Espera: los datos aún se están cargando.');
+    return false;
+  }
+
   function requireSecurityPin(action = 'realizar esta acción') {
-    if (!cargado.pin) { toast('Espera: los datos aún se están cargando.'); return false; }
+    if (!pinDisponible()) return false;
     if (!pinGuardado) {
       alert('Aún no hay PIN. Crea uno para proteger la edición y el borrado.');
       return crearPin();
@@ -832,7 +776,7 @@
   }
 
   window.cambiarPin = function() {
-    if (!cargado.pin) { toast('Espera: los datos aún se están cargando.'); return; }
+    if (!pinDisponible()) return;
     if (pinGuardado && !requireSecurityPin('cambiarlo')) return;
     crearPin();
   };
@@ -1504,16 +1448,6 @@
   .sync-dot.sin-red { background: #e63946; }
   .conexion { position: fixed; left: 0; right: 0; bottom: calc(60px + env(safe-area-inset-bottom, 0px)); z-index: 99; background: var(--red); color: #fff; font-size: 12px; font-weight: 600; text-align: center; padding: 7px 12px; }
 
-  /* Inicio de sesión */
-  .login { position: fixed; inset: 0; z-index: 200; background: var(--accent-dark); display: flex; align-items: center; justify-content: center; padding: 20px; }
-  .login .form-box { width: 100%; max-width: 360px; margin: 0; padding: 22px; }
-  .login .form-group { margin-bottom: 12px; }
-  .login .form-group input { font-size: 16px; }
-  .login .btn { width: 100%; }
-  .login-link { display: block; margin: 14px auto 0; background: none; border: none; font: 500 13px 'Sora', sans-serif; color: var(--accent); cursor: pointer; }
-  .login-msg { font-size: 13px; color: var(--text2); text-align: center; margin: 12px 0; }
-  .login-msg:empty { display: none; }
-
   /* Barra de navegación inferior */
   .nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 100; display: flex; justify-content: center; background: var(--surface); border-top: 1px solid var(--border); padding: 0 4px env(safe-area-inset-bottom, 0px); }
   .nav-btn { flex: 1 1 0; min-width: 0; max-width: 90px; height: 60px; padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 10px; font-family: 'Sora', sans-serif; font-weight: 500; color: var(--text2); background: none; border: none; cursor: pointer; white-space: nowrap; transition: color 0.15s; -webkit-tap-highlight-color: transparent; }
@@ -1681,20 +1615,6 @@
 </div>
 <div class="conexion" id="conexion" role="status" style="display:none"></div>
 
-<div class="login" id="login">
-  <div class="form-box">
-    <div class="form-title">Inventario Tabi-Rock</div>
-    <form id="login-form" style="display:none" onsubmit="iniciarSesion(event)">
-      <div class="form-group"><label for="login-correo">Correo</label><input type="email" id="login-correo" autocomplete="username" required></div>
-      <div class="form-group"><label for="login-clave">Contraseña</label><input type="password" id="login-clave" autocomplete="current-password" required></div>
-      <button class="btn btn-primary" id="login-btn" type="submit">Entrar</button>
-      <button class="login-link" type="button" onclick="olvideClave()">Olvidé mi contraseña</button>
-    </form>
-    <div class="login-msg" id="login-msg" role="alert">Cargando…</div>
-    <button class="btn btn-primary" id="login-salir" type="button" style="display:none" onclick="cerrarSesion()">Usar otra cuenta</button>
-  </div>
-</div>
-
 <nav class="nav" aria-label="Secciones">
   <button class="nav-btn active" onclick="showTab('dashboard', this)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg><span>Panel</span></button>
   <button class="nav-btn" onclick="showTab('entrada', this)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg><span>Entrada</span></button>
@@ -1731,7 +1651,6 @@
       <button class="btn btn-warning" onclick="recuperarInventario()">🔧 Recuperar inventario</button>
       <button class="btn btn-danger" onclick="borrarTodoFirebase()">Borrar todo Firebase</button>
       <button class="btn btn-sec" onclick="cambiarPin()">Cambiar PIN</button>
-      <button class="btn btn-sec" onclick="cerrarSesion()">Cerrar sesión</button>
     </div>
   </div>
 
