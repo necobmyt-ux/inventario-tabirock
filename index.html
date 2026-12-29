@@ -569,7 +569,7 @@
   }
 
   // ── AJUSTES ─────────────────────────────────────────────────
-  const PRECIOS = ['tabicon', 'tabiqueChiquito', 'cementoTon'];
+  const PRECIOS = ['tabicon', 'tabiqueChiquito', 'cementoTon', 'balastreM3', 'confetilloM3'];
 
   // Pone el precio definido si el campo está vacío o si lo puso la app;
   // nunca cambia uno escrito a mano
@@ -577,7 +577,7 @@
     const campos = {
       'venta-precio': gv('venta-producto') || 'tabicon',
       'nota-precio': gv('nota-producto') || 'tabicon',
-      'in-precio-ton': gv('in-tipo') === 'cemento' ? 'cementoTon' : ''
+      'in-precio-ton': { cemento: 'cementoTon', balastre: 'balastreM3', confetillo: 'confetilloM3' }[gv('in-tipo')]
     };
     Object.entries(campos).forEach(([id, clave]) => {
       const el = document.getElementById(id);
@@ -607,6 +607,11 @@
 
   // ── ENTRADA ─────────────────────────────────────────────────
   window.setEntradaCategoria = function(tipo = 'cemento', btn) {
+    if (tipo !== entradaCategoria) {
+      // El precio de un material no sirve para otro
+      const precio = document.getElementById('in-precio-ton');
+      precio.value = precio.dataset.auto = '';
+    }
     entradaCategoria = tipo;
     sv('in-tipo', tipo);
     document.querySelectorAll('.entrada-cat-btn').forEach(b => b.classList.remove('active'));
@@ -624,23 +629,21 @@
     const cant = parseFloat(gv('in-cant')) || 0;
     const precioTon = parseFloat(gv('in-precio-ton')) || 0;
     const lbl = document.getElementById('in-cant-label');
-    const precioWrap = document.getElementById('in-precio-ton-wrap');
+    document.getElementById('in-precio-label').textContent = tipo === 'cemento' ? 'Precio por tonelada ($)' : 'Precio por m³ ($)';
+    const totalM3 = precioTon > 0 ? '<br>Total: <b>$' + fmt(cant * precioTon, 2) + '</b>' : '';
     let prev = '';
     if (tipo === 'cemento') {
       lbl.textContent = 'Cantidad (bultos)';
-      if (precioWrap) precioWrap.style.display = 'flex';
       const toneladas = cant * 0.05;
       const total = toneladas * precioTon;
       const costoBulto = precioTon > 0 ? precioTon / 20 : 0;
       prev = '<b>' + fmt(cant) + '</b> bultos = <b>' + fmt(toneladas, 2) + ' t</b> · costo por bulto: <b>$' + fmt(costoBulto, 2) + '</b> · total: <b>$' + fmt(total, 2) + '</b><br>Est. producción: <b>' + fmt(cant * 125) + '</b> piezas | balastre: <b>' + fmt(cant * 0.36, 3) + ' m³</b> · confetillo: <b>' + fmt(cant * 0.27, 3) + ' m³</b>';
     } else if (tipo === 'balastre') {
       lbl.textContent = 'Cantidad real (m³)';
-      if (precioWrap) precioWrap.style.display = 'none';
-      prev = '<b>' + fmt(cant, 2) + '</b> m³ de balastre → alcanza para <b>' + fmt(Math.floor(cant / 0.36)) + '</b> bultos';
+      prev = '<b>' + fmt(cant, 2) + '</b> m³ de balastre → alcanza para <b>' + fmt(Math.floor(cant / 0.36)) + '</b> bultos' + totalM3;
     } else {
       lbl.textContent = 'Cantidad real (m³)';
-      if (precioWrap) precioWrap.style.display = 'none';
-      prev = '<b>' + fmt(cant, 2) + '</b> m³ de confetillo → alcanza para <b>' + fmt(Math.floor(cant / 0.27)) + '</b> bultos';
+      prev = '<b>' + fmt(cant, 2) + '</b> m³ de confetillo → alcanza para <b>' + fmt(Math.floor(cant / 0.27)) + '</b> bultos' + totalM3;
     }
     document.getElementById('entrada-preview').innerHTML = prev;
   };
@@ -678,13 +681,17 @@
       insumo = 'Confetillo';
       cantidad = fmt(cant, 2) + ' m³';
     }
+    if (tipo !== 'cemento' && precioTon > 0) {
+      cantidad += ' | $' + fmt(cant * precioTon, 2);
+      extra.push('$' + fmt(precioTon, 2) + '/m³');
+    }
     if (proveedor) extra.push(proveedor);
     if (nota) extra.push(nota);
     registrarMovimiento(crearHist('Entrada', insumo, cantidad, 'Entrada', extra.join(' · '), {
       fecha,
       editable: true,
       effect,
-      raw: { tipo, cant, m3: (tipo === 'cemento' ? null : cant), proveedor, nota, precioTon, fecha }
+      raw: { tipo, cant, m3: (tipo === 'cemento' ? null : cant), proveedor, nota, precioTon: tipo === 'cemento' ? precioTon : 0, precioM3: tipo === 'cemento' ? 0 : precioTon, fecha }
     }), '✓ Entrada registrada.');
     sv('in-cant', 1); sv('in-proveedor', ''); sv('in-nota', ''); sv('in-precio-ton', ''); sv('in-fecha', '');
     refreshDateInputs();
@@ -1111,7 +1118,8 @@
       }
       else return null;
       const categoriaProducto = normalizeProductoKey(raw.categoriaProducto || raw.producto || 'tabicon');
-      const precioTon = Number(raw.precioTon) || 0;
+      const precioTon = raw.tipo === 'cemento' ? Number(raw.precioTon) || 0 : 0;
+      const precioM3 = raw.tipo === 'cemento' ? 0 : Number(raw.precioM3) || 0;
       const proveedorTxt = raw.proveedor || '';
       const notaTxt = raw.nota || '';
       let extraParts = [];
@@ -1122,6 +1130,10 @@
         cantidad += ' | $' + fmt(total, 2);
         extraParts.push('$' + fmt(precioTon, 2) + '/ton');
         extraParts.push('$' + fmt(costoBulto, 2) + '/bulto');
+      }
+      if (precioM3 > 0) {
+        cantidad += ' | $' + fmt(raw.m3 * precioM3, 2);
+        extraParts.push('$' + fmt(precioM3, 2) + '/m³');
       }
       if (proveedorTxt) extraParts.push(proveedorTxt);
       if (notaTxt) extraParts.push(notaTxt);
@@ -1136,7 +1148,7 @@
         mov: 'Entrada',
         editable: true,
         effect,
-        raw: { tipo: raw.tipo, cant, m3: raw.tipo === 'cemento' ? null : Number(raw.m3 ?? cant), proveedor: proveedorTxt, nota: notaTxt, categoriaProducto, precioTon }
+        raw: { tipo: raw.tipo, cant, m3: raw.tipo === 'cemento' ? null : Number(raw.m3 ?? cant), proveedor: proveedorTxt, nota: notaTxt, categoriaProducto, precioTon, precioM3 }
       };
     }
     if (original.mov === 'Producción') {
@@ -1233,6 +1245,10 @@
         if (m3 === null) return;
         raw.m3 = leerNumero(m3);
         raw.cant = raw.m3;
+        const precioM3 = prompt('Precio por m³ (opcional):', raw.precioM3 || '');
+        if (precioM3 === null) return;
+        raw.precioM3 = String(precioM3).trim() ? leerNumero(precioM3) : 0;
+        if (Number.isNaN(raw.precioM3)) { toast('Precio inválido. No se guardó el cambio.'); return; }
       } else {
         toast('Tipo de entrada inválido.');
         return;
@@ -2003,9 +2019,9 @@
           <label id="in-cant-label">Cantidad</label>
           <input type="number" id="in-cant" min="0.01" value="1" step="0.01" oninput="updateEntradaPreview()">
         </div>
-        <div class="form-group" id="in-precio-ton-wrap" style="display:none">
-          <label>Precio por tonelada ($)</label>
-          <input type="number" id="in-precio-ton" min="0" value="" step="0.01" oninput="updateEntradaPreview()" placeholder="Solo cemento">
+        <div class="form-group" id="in-precio-ton-wrap">
+          <label id="in-precio-label">Precio por tonelada ($)</label>
+          <input type="number" id="in-precio-ton" min="0" value="" step="0.01" oninput="updateEntradaPreview()" placeholder="Opcional">
         </div>
         <div class="form-group">
           <label>Fecha</label>
@@ -2229,6 +2245,14 @@
         <div class="form-group">
           <label for="aj-tabiqueChiquito">Tabique chiquito ($/pieza)</label>
           <input type="number" id="aj-tabiqueChiquito" min="0" step="0.01" inputmode="decimal" placeholder="Sin definir">
+        </div>
+        <div class="form-group">
+          <label for="aj-balastreM3">Balastre ($/m³)</label>
+          <input type="number" id="aj-balastreM3" min="0" step="0.01" inputmode="decimal" placeholder="Sin definir">
+        </div>
+        <div class="form-group">
+          <label for="aj-confetilloM3">Confetillo / sello ($/m³)</label>
+          <input type="number" id="aj-confetilloM3" min="0" step="0.01" inputmode="decimal" placeholder="Sin definir">
         </div>
         <div class="form-group full">
           <label for="aj-cementoTon">Cemento ($/tonelada)</label>
