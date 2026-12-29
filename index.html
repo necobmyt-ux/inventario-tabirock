@@ -1375,9 +1375,11 @@
     position: sticky; top: 0; z-index: 100;
     display: flex; align-items: center; justify-content: space-between;
   }
+  .logo { flex: none; width: 60px; height: 44px; padding: 5px; margin-right: 12px; background: #fff; border-radius: 8px; }
+  .header-texto { flex: 1; min-width: 0; }
   .header h1 { font-size: 17px; font-weight: 600; letter-spacing: -0.3px; }
   .header p { font-size: 11px; opacity: 0.65; margin-top: 2px; }
-  .sync-dot { width: 8px; height: 8px; border-radius: 50%; background: #52b788; }
+  .sync-dot { flex: none; margin-left: 10px; width: 8px; height: 8px; border-radius: 50%; background: #52b788; }
 
   /* Barra de navegación inferior */
   .nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 100; display: flex; justify-content: center; background: var(--surface); border-top: 1px solid var(--border); padding: 0 4px env(safe-area-inset-bottom, 0px); }
@@ -1521,7 +1523,13 @@
 <body>
 
 <div class="header">
-  <div>
+  <svg class="logo" viewBox="380 603 1420 987" role="img" aria-label="Tabi-Rock">
+    <path fill="#696969" d="M797 688 992 888V818h123v187l55 55-92 90-281-278-221 220H398zM1260 1153l243 249h-175l-158-159z"/>
+    <path fill="#b2d233" d="M400 1120h176l264 268 758-765h182L843 1570z"/>
+    <circle cx="806" cy="1120" r="92" fill="#d0d0d0"/>
+    <path stroke="#fff" stroke-width="20" d="M806 1020v200M706 1120h200"/>
+  </svg>
+  <div class="header-texto">
     <h1>Inventario de Tabiques</h1>
     <p>Tabicón · Tabique chiquito · Ventas · Créditos</p>
   </div>
