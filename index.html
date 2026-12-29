@@ -15,7 +15,7 @@
     function poner(tema) {
       document.documentElement.dataset.tema = tema;
       var btn = document.getElementById('tema-btn');
-      if (btn) btn.setAttribute('aria-label', tema === 'oscuro' ? 'Modo claro' : 'Modo oscuro');
+      if (btn) btn.textContent = tema === 'oscuro' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro';
     }
     function actualizar() { poner(elegido() || (sistema.matches ? 'oscuro' : 'claro')); }
     window.cambiarTema = function () {
@@ -58,7 +58,8 @@
   // Estado global
   let inv = { tabicon: 0, tabiqueChiquito: 0, cemento: 0, balastre: 0, confetillo: 0 };
   let invGuardado = null; // inventario sin normalizar
-  const cargado = { inventario: false, historial: false, notas: false, pin: false };
+  const cargado = { inventario: false, historial: false, notas: false, pin: false, precios: false };
+  let precios = {}; // precios definidos en Ajustes
   let historial = {};
   let notas = {};
   let entradaCategoria = 'cemento';
@@ -72,7 +73,7 @@
   // `base` es lo último que confirmó Firebase. `cola` son los cambios hechos
   // en este celular que aún no se suben. Las dos se guardan en el teléfono,
   // y lo que se ve en pantalla es siempre base + cola.
-  let base = { inventario: null, historial: null, notas: null, pin: null };
+  let base = { inventario: null, historial: null, notas: null, pin: null, precios: null };
   let cola = [];
   let marcasViejas = []; // marcas de cambios ya terminados, por borrar
   let fresco = false; // ya llegó el inventario de Firebase en esta sesión
@@ -116,7 +117,7 @@
   function porSubir() { return cola.filter(op => !op.confirmado).length; }
 
   function recalcular() {
-    let vista = { inventario: base.inventario, historial: base.historial, notas: base.notas, config: { pin: base.pin } };
+    let vista = { inventario: base.inventario, historial: base.historial, notas: base.notas, config: { pin: base.pin, precios: base.precios } };
     if (cola.length) {
       vista = structuredClone(vista);
       cola.forEach(op => Object.entries(op.cambios).forEach(([ruta, valor]) => {
@@ -130,6 +131,8 @@
     historial = vista.historial || {};
     notas = vista.notas || {};
     pinGuardado = vista.config?.pin || null;
+    precios = vista.config?.precios || {};
+    aplicarPrecios();
     if (cargado.inventario) renderDashboard();
     if (cargado.historial) renderHistorial();
     if (cargado.notas) renderNotas();
@@ -156,7 +159,7 @@
     marcasViejas.push(...listos.filter(mueveInventario).map(op => op.id));
     try {
       await enTelefono((b, c) => {
-        ['inventario', 'historial', 'notas', 'pin'].forEach(parte => { if (cargado[parte]) b.put(base[parte], parte); });
+        ['inventario', 'historial', 'notas', 'pin', 'precios'].forEach(parte => { if (cargado[parte]) b.put(base[parte], parte); });
         b.put(marcasViejas, 'marcas');
         listos.forEach(op => c.delete(op.n));
       });
@@ -283,7 +286,7 @@
 
   async function iniciarDatos() {
     try {
-      const partes = ['inventario', 'historial', 'notas', 'pin'];
+      const partes = ['inventario', 'historial', 'notas', 'pin', 'precios'];
       for (const parte of partes) {
         const valor = await enTelefono(b => b.get(parte));
         if (valor !== undefined) { base[parte] = valor; cargado[parte] = true; }
@@ -296,6 +299,7 @@
     onValue(ref(db, 'historial'), snap => alLlegar('historial', snap.val()), sinPermiso);
     onValue(ref(db, 'notas'), snap => alLlegar('notas', snap.val()), sinPermiso);
     onValue(ref(db, 'config/pin'), snap => alLlegar('pin', snap.val()), err => { console.error(err); pinBloqueado = true; });
+    onValue(ref(db, 'config/precios'), snap => alLlegar('precios', snap.val()), err => console.error(err));
     onValue(ref(db, '.info/connected'), snap => { conectado = !!snap.val(); renderConexion(); if (conectado) subirCola(); });
   }
 
@@ -564,6 +568,43 @@
     return '<div class="alerta">⚠ ' + msg + '</div>';
   }
 
+  // ── AJUSTES ─────────────────────────────────────────────────
+  const PRECIOS = ['tabicon', 'tabiqueChiquito', 'cementoTon'];
+
+  // Pone el precio definido si el campo está vacío o si lo puso la app;
+  // nunca cambia uno escrito a mano
+  function aplicarPrecios() {
+    const campos = {
+      'venta-precio': gv('venta-producto') || 'tabicon',
+      'nota-precio': gv('nota-producto') || 'tabicon',
+      'in-precio-ton': gv('in-tipo') === 'cemento' ? 'cementoTon' : ''
+    };
+    Object.entries(campos).forEach(([id, clave]) => {
+      const el = document.getElementById(id);
+      if (!el || el === document.activeElement) return;
+      const automatico = el.value === (el.dataset.auto ?? '');
+      if (!automatico && Number(el.value) > 0) return;
+      el.value = el.dataset.auto = precios[clave] > 0 ? String(precios[clave]) : '';
+    });
+  }
+
+  window.mostrarPrecios = function() {
+    PRECIOS.forEach(k => sv('aj-' + k, precios[k] ?? ''));
+  };
+
+  window.guardarPrecios = function() {
+    if (!datosListos()) return;
+    const cambios = {};
+    for (const k of PRECIOS) {
+      const el = document.getElementById('aj-' + k);
+      const valor = el.value === '' ? null : Number(el.value);
+      if (el.validity.badInput || (valor !== null && !(valor > 0))) { toast('Revisa los precios: deben ser mayores a 0 o quedar vacíos.'); return; }
+      cambios['config/precios/' + k] = valor;
+    }
+    if (!requireSecurityPin('cambiar los precios')) return;
+    guardarCambios(cambios, '✓ Precios guardados.');
+  };
+
   // ── ENTRADA ─────────────────────────────────────────────────
   window.setEntradaCategoria = function(tipo = 'cemento', btn) {
     entradaCategoria = tipo;
@@ -578,6 +619,7 @@
   };
 
   window.updateEntradaPreview = function() {
+    aplicarPrecios();
     const tipo = gv('in-tipo') || entradaCategoria || 'cemento';
     const cant = parseFloat(gv('in-cant')) || 0;
     const precioTon = parseFloat(gv('in-precio-ton')) || 0;
@@ -755,6 +797,7 @@
 
   // ── VENTA ────────────────────────────────────────────────────
   window.updateVentaPreview = function() {
+    aplicarPrecios();
     const producto = gv('venta-producto') || 'tabicon';
     const cant = parseFloat(gv('venta-cant')) || 0, precio = parseFloat(gv('venta-precio')) || 0;
     document.getElementById('venta-preview').innerHTML =
@@ -842,6 +885,7 @@
 
   // ── NOTAS ────────────────────────────────────────────────────
   window.updateNotaPreview = function() {
+    aplicarPrecios();
     const producto = gv('nota-producto') || 'tabicon';
     const obra = (gv('nota-obra') || 'General').trim() || 'General';
     const cant = parseFloat(gv('nota-cant')) || 0, precio = parseFloat(gv('nota-precio')) || 0;
@@ -865,7 +909,7 @@
       ['notas/' + push(ref(db, 'notas')).key]: nueva,
       ['historial/' + push(ref(db, 'historial')).key]: crearHist('Nota por cobrar', cliente + ' · ' + productLabel(producto), fmt(cant) + ' piezas | $' + fmt(total, 2), 'Nota', 'Sin mover inventario')
     }, '✓ Nota registrada sin descontar inventario.');
-    sv('nota-cliente', ''); sv('nota-obra', ''); sv('nota-cant', 0); sv('nota-precio', 0); sv('nota-fecha', '');
+    sv('nota-cliente', ''); sv('nota-obra', ''); sv('nota-cant', 0); sv('nota-precio', ''); sv('nota-fecha', '');
     updateNotaPreview();
   };
 
@@ -1720,10 +1764,8 @@
   .header-texto { flex: 1; min-width: 0; }
   .header h1 { font-size: 17px; font-weight: 600; letter-spacing: -0.3px; }
   .header p { font-size: 11px; opacity: 0.65; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .tema-btn { flex: none; width: 40px; height: 40px; margin: -4px 0 -4px 6px; padding: 9px; background: none; border: none; color: #fff; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-  .tema-btn svg { display: block; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-  .tema-btn .sol, :root[data-tema="oscuro"] .tema-btn .luna { display: none; }
-  :root[data-tema="oscuro"] .tema-btn .sol { display: block; }
+  .ajustes-btn { flex: none; width: 40px; height: 40px; margin: -4px 0 -4px 6px; padding: 8px; background: none; border: none; color: #fff; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .ajustes-btn svg { display: block; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
   .sync-dot { flex: none; margin-left: 10px; width: 8px; height: 8px; border-radius: 50%; background: #52b788; }
 
   .sync-dot.en-espera { background: #f4a261; }
@@ -1893,9 +1935,8 @@
     <h1>Inventario de Tabiques</h1>
     <p>Tabicón · Tabique chiquito · Ventas · Créditos</p>
   </div>
-  <button class="tema-btn" id="tema-btn" type="button" aria-label="Modo oscuro" onclick="cambiarTema()">
-    <svg class="luna" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/></svg>
-    <svg class="sol" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+  <button class="ajustes-btn" type="button" aria-label="Ajustes" onclick="showTab('ajustes')">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg>
   </button>
   <div class="sync-dot en-espera" id="sync-dot" title="Conectando"></div>
 </div>
@@ -2069,7 +2110,7 @@
         </div>
         <div class="form-group">
           <label>Precio unitario ($)</label>
-          <input type="number" id="venta-precio" min="0" value="" step="0.5" placeholder="Obligatorio" oninput="updateVentaPreview()">
+          <input type="number" id="venta-precio" min="0" value="" step="0.01" placeholder="Obligatorio" oninput="updateVentaPreview()">
         </div>
         <div class="form-group">
           <label>Cliente</label>
@@ -2125,7 +2166,7 @@
         </div>
         <div class="form-group">
           <label>Precio unitario ($)</label>
-          <input type="number" id="nota-precio" min="0" value="0" step="0.5" oninput="updateNotaPreview()">
+          <input type="number" id="nota-precio" min="0" value="" step="0.01" placeholder="Obligatorio" oninput="updateNotaPreview()">
         </div>
         <div class="form-group full">
           <label>Fecha límite de pago</label>
@@ -2176,6 +2217,35 @@
     </div>
   </div>
 
+  <!-- AJUSTES -->
+  <div class="section" id="tab-ajustes">
+    <div class="form-box">
+      <div class="form-title">Precios definidos</div>
+      <div class="form-grid">
+        <div class="form-group">
+          <label for="aj-tabicon">Tabicón ($/pieza)</label>
+          <input type="number" id="aj-tabicon" min="0" step="0.01" inputmode="decimal" placeholder="Sin definir">
+        </div>
+        <div class="form-group">
+          <label for="aj-tabiqueChiquito">Tabique chiquito ($/pieza)</label>
+          <input type="number" id="aj-tabiqueChiquito" min="0" step="0.01" inputmode="decimal" placeholder="Sin definir">
+        </div>
+        <div class="form-group full">
+          <label for="aj-cementoTon">Cemento ($/tonelada)</label>
+          <input type="number" id="aj-cementoTon" min="0" step="0.01" inputmode="decimal" placeholder="Sin definir">
+        </div>
+      </div>
+      <div class="preview">Aparecen ya puestos en Venta, Notas y Entrada, en todos los celulares. En cada registro puedes cambiarlos. Lo ya registrado no cambia.</div>
+      <div class="btn-row">
+        <button class="btn btn-primary" onclick="guardarPrecios()">Guardar precios</button>
+      </div>
+    </div>
+    <div class="form-box">
+      <div class="form-title">Apariencia</div>
+      <button class="btn btn-sec" id="tema-btn" type="button" onclick="cambiarTema()">Cambiar a modo oscuro</button>
+    </div>
+  </div>
+
 </div><!-- /content -->
 
 <script>
@@ -2183,8 +2253,9 @@
     document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
     document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
     document.getElementById('tab-' + id).classList.add('active');
-    btn.classList.add('active');
+    if (btn) btn.classList.add('active');
     window.scrollTo(0, 0);
+    if (id === 'ajustes' && window.mostrarPrecios) mostrarPrecios();
     if (id === 'entrada') setTimeout(() => { if (window.setEntradaCategoria) setEntradaCategoria(gv('in-tipo') || 'cemento'); if (window.updateEntradaPreview) updateEntradaPreview(); }, 10);
     if (id === 'produccion') setTimeout(() => { if (window.updateProdPreview) updateProdPreview(); refreshDateInputs(); }, 10);
     if (id === 'venta') setTimeout(() => { if (window.updateVentaPreview) updateVentaPreview(); refreshDateInputs(); }, 10);
