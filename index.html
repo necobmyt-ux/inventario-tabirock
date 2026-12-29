@@ -569,7 +569,7 @@
   }
 
   // ── AJUSTES ─────────────────────────────────────────────────
-  const PRECIOS = ['tabicon', 'tabiqueChiquito', 'cementoTon', 'balastreM3', 'confetilloM3'];
+  const PRECIOS = ['tabicon', 'tabiqueChiquito', 'cementoTon', 'balastreViaje', 'balastreM3Viaje', 'confetilloViaje', 'confetilloM3Viaje'];
 
   // Pone el precio definido si el campo está vacío o si lo puso la app;
   // nunca cambia uno escrito a mano
@@ -577,7 +577,7 @@
     const campos = {
       'venta-precio': gv('venta-producto') || 'tabicon',
       'nota-precio': gv('nota-producto') || 'tabicon',
-      'in-precio-ton': { cemento: 'cementoTon', balastre: 'balastreM3', confetillo: 'confetilloM3' }[gv('in-tipo')]
+      'in-precio-ton': { cemento: 'cementoTon', balastre: 'balastreViaje', confetillo: 'confetilloViaje' }[gv('in-tipo')]
     };
     Object.entries(campos).forEach(([id, clave]) => {
       const el = document.getElementById(id);
@@ -587,6 +587,23 @@
       el.value = el.dataset.auto = precios[clave] > 0 ? String(precios[clave]) : '';
     });
   }
+
+  // m³ de la entrada según los viajes. Lo que se escriba a mano se respeta
+  // hasta que cambien los viajes o el material.
+  function aplicarM3(forzar = false) {
+    const tipo = gv('in-tipo');
+    const el = document.getElementById('in-cant');
+    if (tipo === 'cemento' || el === document.activeElement) return;
+    if (!forzar && el.value !== '' && el.value !== el.dataset.auto) return;
+    const m3 = (parseFloat(gv('in-viajes')) || 0) * (precios[tipo + 'M3Viaje'] || 0);
+    if (m3 > 0) el.value = el.dataset.auto = String(Math.round(m3 * 1000) / 1000);
+    else if (el.value === el.dataset.auto) el.value = el.dataset.auto = '';
+  }
+
+  window.cambiaronViajes = function() {
+    aplicarM3(true);
+    updateEntradaPreview();
+  };
 
   window.mostrarPrecios = function() {
     PRECIOS.forEach(k => sv('aj-' + k, precios[k] ?? ''));
@@ -598,7 +615,7 @@
     for (const k of PRECIOS) {
       const el = document.getElementById('aj-' + k);
       const valor = el.value === '' ? null : Number(el.value);
-      if (el.validity.badInput || (valor !== null && !(valor > 0))) { toast('Revisa los precios: deben ser mayores a 0 o quedar vacíos.'); return; }
+      if (el.validity.badInput || (valor !== null && !(valor > 0))) { toast('Revisa los datos: deben ser mayores a 0 o quedar vacíos.'); return; }
       cambios['config/precios/' + k] = valor;
     }
     if (!requireSecurityPin('cambiar los precios')) return;
@@ -612,8 +629,10 @@
       const precio = document.getElementById('in-precio-ton');
       precio.value = precio.dataset.auto = '';
     }
+    const cambio = tipo !== entradaCategoria;
     entradaCategoria = tipo;
     sv('in-tipo', tipo);
+    if (cambio) limpiarCantidad();
     document.querySelectorAll('.entrada-cat-btn').forEach(b => b.classList.remove('active'));
     if (btn) btn.classList.add('active');
     else {
@@ -623,14 +642,27 @@
     updateEntradaPreview();
   };
 
+  function limpiarCantidad() {
+    const el = document.getElementById('in-cant');
+    el.value = gv('in-tipo') === 'cemento' ? '1' : '';
+    el.dataset.auto = '';
+    sv('in-viajes', 1);
+    aplicarM3();
+  }
+
+  function textoViajes(n) { return fmt(n, Number.isInteger(n) ? 0 : 2) + (n === 1 ? ' viaje' : ' viajes'); }
+
   window.updateEntradaPreview = function() {
     aplicarPrecios();
+    aplicarM3();
     const tipo = gv('in-tipo') || entradaCategoria || 'cemento';
     const cant = parseFloat(gv('in-cant')) || 0;
     const precioTon = parseFloat(gv('in-precio-ton')) || 0;
     const lbl = document.getElementById('in-cant-label');
-    document.getElementById('in-precio-label').textContent = tipo === 'cemento' ? 'Precio por tonelada ($)' : 'Precio por m³ ($)';
-    const totalM3 = precioTon > 0 ? '<br>Total: <b>$' + fmt(cant * precioTon, 2) + '</b>' : '';
+    document.getElementById('in-precio-label').textContent = tipo === 'cemento' ? 'Precio por tonelada ($)' : 'Precio por viaje ($)';
+    document.getElementById('in-viajes-wrap').style.display = tipo === 'cemento' ? 'none' : 'flex';
+    const viajes = parseFloat(gv('in-viajes')) || 0;
+    const totalViajes = precioTon > 0 ? '<br>' + textoViajes(viajes) + ' × $' + fmt(precioTon, 2) + ' = <b>$' + fmt(viajes * precioTon, 2) + '</b>' : '';
     let prev = '';
     if (tipo === 'cemento') {
       lbl.textContent = 'Cantidad (bultos)';
@@ -640,10 +672,10 @@
       prev = '<b>' + fmt(cant) + '</b> bultos = <b>' + fmt(toneladas, 2) + ' t</b> · costo por bulto: <b>$' + fmt(costoBulto, 2) + '</b> · total: <b>$' + fmt(total, 2) + '</b><br>Est. producción: <b>' + fmt(cant * 125) + '</b> piezas | balastre: <b>' + fmt(cant * 0.36, 3) + ' m³</b> · confetillo: <b>' + fmt(cant * 0.27, 3) + ' m³</b>';
     } else if (tipo === 'balastre') {
       lbl.textContent = 'Cantidad real (m³)';
-      prev = '<b>' + fmt(cant, 2) + '</b> m³ de balastre → alcanza para <b>' + fmt(Math.floor(cant / 0.36)) + '</b> bultos' + totalM3;
+      prev = '<b>' + fmt(cant, 2) + '</b> m³ de balastre → alcanza para <b>' + fmt(Math.floor(cant / 0.36)) + '</b> bultos' + totalViajes;
     } else {
       lbl.textContent = 'Cantidad real (m³)';
-      prev = '<b>' + fmt(cant, 2) + '</b> m³ de confetillo → alcanza para <b>' + fmt(Math.floor(cant / 0.27)) + '</b> bultos' + totalM3;
+      prev = '<b>' + fmt(cant, 2) + '</b> m³ de confetillo → alcanza para <b>' + fmt(Math.floor(cant / 0.27)) + '</b> bultos' + totalViajes;
     }
     document.getElementById('entrada-preview').innerHTML = prev;
   };
@@ -653,7 +685,9 @@
     const tipo = gv('in-tipo') || entradaCategoria || 'cemento';
     const cant = parseFloat(gv('in-cant')) || 0;
     const precioTon = parseFloat(gv('in-precio-ton')) || 0;
-    if (cant <= 0) { toast('Ingresa una cantidad válida.'); return; }
+    const viajes = tipo === 'cemento' ? 0 : parseFloat(gv('in-viajes')) || 0;
+    if (cant <= 0) { toast(tipo === 'cemento' ? 'Ingresa una cantidad válida.' : 'Ingresa los m³ recibidos.'); return; }
+    if (tipo !== 'cemento' && viajes <= 0) { toast('Ingresa cuántos viajes fueron.'); return; }
     let insumo = '', cantidad = '';
     let effect = {};
     const proveedor = gv('in-proveedor') || '';
@@ -681,9 +715,12 @@
       insumo = 'Confetillo';
       cantidad = fmt(cant, 2) + ' m³';
     }
-    if (tipo !== 'cemento' && precioTon > 0) {
-      cantidad += ' | $' + fmt(cant * precioTon, 2);
-      extra.push('$' + fmt(precioTon, 2) + '/m³');
+    if (tipo !== 'cemento') {
+      cantidad += ' (' + textoViajes(viajes) + ')';
+      if (precioTon > 0) {
+        cantidad += ' | $' + fmt(viajes * precioTon, 2);
+        extra.push('$' + fmt(precioTon, 2) + '/viaje');
+      }
     }
     if (proveedor) extra.push(proveedor);
     if (nota) extra.push(nota);
@@ -691,9 +728,10 @@
       fecha,
       editable: true,
       effect,
-      raw: { tipo, cant, m3: (tipo === 'cemento' ? null : cant), proveedor, nota, precioTon: tipo === 'cemento' ? precioTon : 0, precioM3: tipo === 'cemento' ? 0 : precioTon, fecha }
+      raw: { tipo, cant, m3: (tipo === 'cemento' ? null : cant), proveedor, nota, precioTon: tipo === 'cemento' ? precioTon : 0, viajes, precioViaje: tipo === 'cemento' ? 0 : precioTon, fecha }
     }), '✓ Entrada registrada.');
-    sv('in-cant', 1); sv('in-proveedor', ''); sv('in-nota', ''); sv('in-precio-ton', ''); sv('in-fecha', '');
+    sv('in-proveedor', ''); sv('in-nota', ''); sv('in-precio-ton', ''); sv('in-fecha', '');
+    limpiarCantidad();
     refreshDateInputs();
     updateEntradaPreview();
   };
@@ -1119,7 +1157,8 @@
       else return null;
       const categoriaProducto = normalizeProductoKey(raw.categoriaProducto || raw.producto || 'tabicon');
       const precioTon = raw.tipo === 'cemento' ? Number(raw.precioTon) || 0 : 0;
-      const precioM3 = raw.tipo === 'cemento' ? 0 : Number(raw.precioM3) || 0;
+      const viajes = raw.tipo === 'cemento' ? 0 : Number(raw.viajes) || 0;
+      const precioViaje = viajes > 0 ? Number(raw.precioViaje) || 0 : 0;
       const proveedorTxt = raw.proveedor || '';
       const notaTxt = raw.nota || '';
       let extraParts = [];
@@ -1131,9 +1170,10 @@
         extraParts.push('$' + fmt(precioTon, 2) + '/ton');
         extraParts.push('$' + fmt(costoBulto, 2) + '/bulto');
       }
-      if (precioM3 > 0) {
-        cantidad += ' | $' + fmt(raw.m3 * precioM3, 2);
-        extraParts.push('$' + fmt(precioM3, 2) + '/m³');
+      if (viajes > 0) cantidad += ' (' + textoViajes(viajes) + ')';
+      if (precioViaje > 0) {
+        cantidad += ' | $' + fmt(viajes * precioViaje, 2);
+        extraParts.push('$' + fmt(precioViaje, 2) + '/viaje');
       }
       if (proveedorTxt) extraParts.push(proveedorTxt);
       if (notaTxt) extraParts.push(notaTxt);
@@ -1148,7 +1188,7 @@
         mov: 'Entrada',
         editable: true,
         effect,
-        raw: { tipo: raw.tipo, cant, m3: raw.tipo === 'cemento' ? null : Number(raw.m3 ?? cant), proveedor: proveedorTxt, nota: notaTxt, categoriaProducto, precioTon, precioM3 }
+        raw: { tipo: raw.tipo, cant, m3: raw.tipo === 'cemento' ? null : Number(raw.m3 ?? cant), proveedor: proveedorTxt, nota: notaTxt, categoriaProducto, precioTon, viajes, precioViaje }
       };
     }
     if (original.mov === 'Producción') {
@@ -1245,10 +1285,14 @@
         if (m3 === null) return;
         raw.m3 = leerNumero(m3);
         raw.cant = raw.m3;
-        const precioM3 = prompt('Precio por m³ (opcional):', raw.precioM3 || '');
-        if (precioM3 === null) return;
-        raw.precioM3 = String(precioM3).trim() ? leerNumero(precioM3) : 0;
-        if (Number.isNaN(raw.precioM3)) { toast('Precio inválido. No se guardó el cambio.'); return; }
+        const viajes = prompt('Número de viajes:', raw.viajes || 1);
+        if (viajes === null) return;
+        raw.viajes = leerNumero(viajes);
+        if (!(raw.viajes > 0)) { toast('Número de viajes inválido. No se guardó el cambio.'); return; }
+        const precioViaje = prompt('Precio por viaje (opcional):', raw.precioViaje || '');
+        if (precioViaje === null) return;
+        raw.precioViaje = String(precioViaje).trim() ? leerNumero(precioViaje) : 0;
+        if (Number.isNaN(raw.precioViaje)) { toast('Precio inválido. No se guardó el cambio.'); return; }
       } else {
         toast('Tipo de entrada inválido.');
         return;
@@ -1823,6 +1867,7 @@
   .form-box { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 14px; box-shadow: var(--shadow); }
   .form-title { font-size: 14px; font-weight: 600; margin-bottom: 14px; color: var(--text); }
   .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .form-grid { align-items: end; }
   .form-group { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
   .form-group.full { grid-column: 1 / -1; }
   .form-group label { font-size: 11px; font-weight: 600; color: var(--text2); text-transform: uppercase; letter-spacing: 0.4px; }
@@ -2014,6 +2059,10 @@
             <option value="balastre">Balastre (m³ reales)</option>
             <option value="confetillo">Confetillo (m³ reales)</option>
           </select>
+        </div>
+        <div class="form-group" id="in-viajes-wrap" style="display:none">
+          <label for="in-viajes">Viajes</label>
+          <input type="number" id="in-viajes" min="0" value="1" step="any" inputmode="decimal" oninput="cambiaronViajes()">
         </div>
         <div class="form-group">
           <label id="in-cant-label">Cantidad</label>
@@ -2247,12 +2296,20 @@
           <input type="number" id="aj-tabiqueChiquito" min="0" step="0.01" inputmode="decimal" placeholder="Sin definir">
         </div>
         <div class="form-group">
-          <label for="aj-balastreM3">Balastre ($/m³)</label>
-          <input type="number" id="aj-balastreM3" min="0" step="0.01" inputmode="decimal" placeholder="Sin definir">
+          <label for="aj-balastreViaje">Balastre ($/viaje)</label>
+          <input type="number" id="aj-balastreViaje" min="0" step="0.01" inputmode="decimal" placeholder="Sin definir">
         </div>
         <div class="form-group">
-          <label for="aj-confetilloM3">Confetillo / sello ($/m³)</label>
-          <input type="number" id="aj-confetilloM3" min="0" step="0.01" inputmode="decimal" placeholder="Sin definir">
+          <label for="aj-balastreM3Viaje">Balastre (m³ por viaje)</label>
+          <input type="number" id="aj-balastreM3Viaje" min="0" step="0.01" inputmode="decimal" placeholder="Sin definir">
+        </div>
+        <div class="form-group">
+          <label for="aj-confetilloViaje">Confetillo / sello ($/viaje)</label>
+          <input type="number" id="aj-confetilloViaje" min="0" step="0.01" inputmode="decimal" placeholder="Sin definir">
+        </div>
+        <div class="form-group">
+          <label for="aj-confetilloM3Viaje">Confetillo / sello (m³ por viaje)</label>
+          <input type="number" id="aj-confetilloM3Viaje" min="0" step="0.01" inputmode="decimal" placeholder="Sin definir">
         </div>
         <div class="form-group full">
           <label for="aj-cementoTon">Cemento ($/tonelada)</label>
