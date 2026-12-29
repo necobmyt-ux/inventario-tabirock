@@ -18,7 +18,7 @@
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-  import { getDatabase, ref, set, push, onValue, update, remove } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+  import { getDatabase, ref, set, push, onValue, update, remove, increment } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
 
   // ⬇️ REEMPLAZA ESTO CON TUS DATOS DE FIREBASE
   const firebaseConfig = {
@@ -36,6 +36,8 @@
 
   // Estado global
   let inv = { tabicon: 0, tabiqueChiquito: 0, cemento: 0, balastre: 0, confetillo: 0 };
+  let invGuardado = null; // inventario tal como está en Firebase
+  const cargado = { inventario: false, historial: false, notas: false };
   let historial = {};
   let notas = {};
   let entradaCategoria = 'cemento';
@@ -44,17 +46,23 @@
 
   // ── Inventario ──────────────────────────────────────────────
   onValue(ref(db, 'inventario'), snap => {
-    if (snap.val()) { inv = cloneInvState(snap.val()); renderDashboard(); renderStorage(); }
+    invGuardado = snap.val();
+    inv = cloneInvState(invGuardado || {});
+    cargado.inventario = true;
+    renderDashboard();
+    renderStorage();
   });
 
   onValue(ref(db, 'historial'), snap => {
     historial = snap.val() || {};
+    cargado.historial = true;
     renderHistorial();
     renderStorage();
   });
 
   onValue(ref(db, 'notas'), snap => {
     notas = snap.val() || {};
+    cargado.notas = true;
     renderNotas();
     renderDashboard();
     renderStorage();
@@ -133,18 +141,68 @@
     return next;
   }
 
-  function canApplyEffect(base, effect = {}) {
-    const next = applyEffect(base, effect);
-    return next.tabicon >= 0 && next.tabiqueChiquito >= 0 && next.cemento >= 0 && next.balastre >= 0 && next.confetillo >= 0;
-  }
-
   function saveInvState(next) {
     inv = cloneInvState(next);
     saveInv();
     renderDashboard();
   }
 
-  function addHist(tipo, insumo, cantidad, mov, extra, meta = {}) {
+  // No permitir movimientos hasta conocer los datos reales de Firebase
+  function datosListos() {
+    if (cargado.inventario && cargado.historial && cargado.notas) return true;
+    toast('Espera: los datos aún se están cargando.');
+    return false;
+  }
+
+  // Suma o resta en Firebase en vez de reescribir el inventario completo,
+  // para que dos celulares puedan registrar a la vez sin pisarse.
+  function cambiosInventario(effect = {}) {
+    const ef = normalizeEffect(effect);
+    const cambios = {};
+    Object.keys(ef).forEach(k => {
+      if (!ef[k]) return;
+      const actual = invGuardado?.[k];
+      const formatoViejo = (actual != null && typeof actual !== 'number') || (k === 'tabicon' && actual == null && invGuardado?.tabicones != null);
+      cambios['inventario/' + k] = formatoViejo ? inv[k] + ef[k] : increment(ef[k]);
+    });
+    return cambios;
+  }
+
+  // Guarda todos los cambios juntos: o entran todos o ninguno
+  function guardarCambios(cambios) {
+    return update(ref(db), cambios).catch(err => {
+      console.error(err);
+      toast('⚠ No se pudo guardar. Revisa e intenta de nuevo.');
+    });
+  }
+
+  function registrarMovimiento(payload, otros = {}) {
+    const id = push(ref(db, 'historial')).key;
+    return guardarCambios({ ['historial/' + id]: payload, ...cambiosInventario(payload.effect), ...otros });
+  }
+
+  function diferenciaEffect(nuevo = {}, anterior = {}) {
+    const a = normalizeEffect(nuevo), b = normalizeEffect(anterior);
+    return Object.fromEntries(Object.keys(a).map(k => [k, a[k] - b[k]]));
+  }
+
+  // Solo importa que no quede negativo lo que este cambio descuenta
+  function alcanzaInventario(effect) {
+    return Object.keys(effect).every(k => effect[k] >= 0 || inv[k] + effect[k] >= -1e-6);
+  }
+
+  function effectGuardado(item) {
+    return item.effect || buildHistFromRaw({ ...(item.raw || {}) }, item)?.effect || {};
+  }
+
+  // Acepta 1500, 1,500, 1,500.50 y $1,500. Lo demás es inválido (NaN).
+  function leerNumero(v) {
+    const t = String(v ?? '').replace(/[$\s]/g, '');
+    if (!/^(\d+|\d{1,3}(,\d{3})+)?(\.\d+)?$/.test(t) || !t) return NaN;
+    return Number(t.replace(/,/g, ''));
+  }
+
+  function crearHist(tipo, insumo, cantidad, mov, extra, meta = {}) {
     const fechaInput = meta.fecha || '';
     const fecha = fechaInput ? fromInputDate(fechaInput) : new Date().toLocaleDateString('es-MX', { day: '2-digit', month: '2-digit', year: '2-digit' });
     const hora = meta.hora || currentHora();
@@ -161,7 +219,11 @@
       raw: meta.raw || null,
       createdAt: Date.now()
     };
-    push(ref(db, 'historial'), payload);
+    return payload;
+  }
+
+  function addHist(...args) {
+    push(ref(db, 'historial'), crearHist(...args));
   }
 
   function getHistEntries() {
@@ -170,15 +232,6 @@
 
   function sortHistEntries(entries = []) {
     return [...entries].sort((a, b) => histTimestamp(a) - histTimestamp(b));
-  }
-
-  function rebuildInventoryFromHist(entries) {
-    let next = { tabicon: 0, tabiqueChiquito: 0, cemento: 0, balastre: 0, confetillo: 0 };
-    for (const item of sortHistEntries(entries)) {
-      if (!canApplyEffect(next, item.effect || {})) return null;
-      next = applyEffect(next, item.effect || {});
-    }
-    return next;
   }
 
   function refreshDateInputs() {
@@ -303,6 +356,7 @@
   };
 
   window.registrarEntrada = function() {
+    if (!datosListos()) return;
     const tipo = gv('in-tipo') || entradaCategoria || 'cemento';
     const cant = parseFloat(gv('in-cant')) || 0;
     const precioTon = parseFloat(gv('in-precio-ton')) || 0;
@@ -336,14 +390,12 @@
     }
     if (proveedor) extra.push(proveedor);
     if (nota) extra.push(nota);
-    const nextInv = applyEffect(inv, effect);
-    addHist('Entrada', insumo, cantidad, 'Entrada', extra.join(' · '), {
+    registrarMovimiento(crearHist('Entrada', insumo, cantidad, 'Entrada', extra.join(' · '), {
       fecha,
       editable: true,
       effect,
       raw: { tipo, cant, m3: (tipo === 'cemento' ? null : cant), proveedor, nota, precioTon, fecha }
-    });
-    saveInvState(nextInv);
+    }));
     sv('in-cant', 1); sv('in-proveedor', ''); sv('in-nota', ''); sv('in-precio-ton', ''); sv('in-fecha', '');
     refreshDateInputs();
     updateEntradaPreview();
@@ -416,6 +468,7 @@
   };
 
   window.registrarProduccion = function() {
+    if (!datosListos()) return;
     const producto = gv('prod-producto') || 'tabicon';
     const bultos = parseFloat(gv('prod-bultos')) || 0;
     const piezasPorBulto = parseFloat(gv('prod-rendimiento')) || 125;
@@ -425,18 +478,17 @@
     if (inv.balastre < bultos * 0.36) { toast('Balastre insuficiente: ' + fmt(inv.balastre, 2) + ' m³ disponibles.'); return; }
     if (inv.confetillo < bultos * 0.27) { toast('Confetillo insuficiente: ' + fmt(inv.confetillo, 2) + ' m³ disponibles.'); return; }
     const effect = { cemento: -bultos, balastre: -(bultos * 0.36), confetillo: -(bultos * 0.27), [producto]: piezas };
-    const nextInv = applyEffect(inv, effect);
-    addHist('Producción', productLabel(producto), fmt(piezas) + ' piezas (' + fmt(bultos) + ' bultos)', 'Producción', '', {
+    registrarMovimiento(crearHist('Producción', productLabel(producto), fmt(piezas) + ' piezas (' + fmt(bultos) + ' bultos)', 'Producción', '', {
       fecha: gv('prod-fecha'),
       editable: true,
       effect,
       raw: { producto, bultos, piezas, piezasPorBulto }
-    });
-    saveInvState(nextInv);
+    }));
     toast('✓ ' + fmt(piezas) + ' piezas de ' + productLabel(producto).toLowerCase() + ' registradas.');
   };
 
   window.registrarDefecto = function() {
+    if (!datosListos()) return;
     const producto = gv('def-producto') || 'tabicon';
     const piezas = parseFloat(gv('def-cant')) || 0;
     const fecha = gv('def-fecha');
@@ -445,14 +497,12 @@
     if (!fecha) { toast('Selecciona la fecha del defecto.'); return; }
     if (inv[producto] < piezas) { toast('No puedes descontar más piezas de las disponibles en ' + productLabel(producto).toLowerCase() + '.'); return; }
     const effect = { [producto]: -piezas };
-    const nextInv = applyEffect(inv, effect);
-    addHist('Defecto de producción', productLabel(producto), fmt(piezas) + ' piezas defectuosas', 'Defecto', motivo, {
+    registrarMovimiento(crearHist('Defecto de producción', productLabel(producto), fmt(piezas) + ' piezas defectuosas', 'Defecto', motivo, {
       fecha,
       editable: true,
       effect,
       raw: { producto, piezas, motivo }
-    });
-    saveInvState(nextInv);
+    }));
     sv('def-cant', 0); sv('def-motivo', '');
     updateDefectosPreview();
     toast('✓ Defectos registrados y descontados del inventario.');
@@ -466,10 +516,10 @@
       '<b>' + fmt(cant) + '</b> piezas de ' + productLabel(producto).toLowerCase() + ' × $<b>' + fmt(precio, 2) + '</b> = <b>$' + fmt(cant * precio, 2) + '</b>';
   };
 
-  function crearNotaDesdeVenta({ cliente = '', obra = '', producto = 'tabicon', cant = 0, precio = 0, nota = '', fecha = '' } = {}) {
+  function notaDesdeVenta({ cliente = '', obra = '', producto = 'tabicon', cant = 0, precio = 0, nota = '', fecha = '' } = {}) {
     const total = (Number(cant) || 0) * (Number(precio) || 0);
     const fechaNota = fecha ? fromInputDate(fecha) : new Date().toLocaleDateString('es-MX', { day: '2-digit', month: '2-digit', year: '2-digit' });
-    push(ref(db, 'notas'), {
+    return {
       cliente: cliente || 'Cliente',
       obra: obra || 'General',
       producto,
@@ -482,27 +532,52 @@
       estado: 'pendiente',
       origen: 'venta',
       nota: nota || ''
-    });
+    };
+  }
+
+  // Nota que generó una venta. Las ventas anteriores no guardaban la liga:
+  // se busca una nota idéntica y solo se usa si hay exactamente una.
+  function buscarNotaDeVenta(item) {
+    if (item.notaId) return notas[item.notaId] ? item.notaId : null;
+    const r = item.raw || {};
+    const ligadas = new Set(Object.values(historial).map(h => h.notaId).filter(Boolean));
+    const texto = v => String(v || '').trim();
+    const iguales = Object.entries(notas).filter(([id, n]) =>
+      n.origen === 'venta' && !ligadas.has(id) &&
+      texto(n.cliente) === (texto(r.cliente) || 'Cliente') &&
+      (texto(n.obra) || 'General') === (texto(r.obra) || 'General') &&
+      normalizeProductoKey(n.producto) === normalizeProductoKey(r.producto) &&
+      Number(n.cant) === Number(r.cant) &&
+      (Number(n.precio) || 0) === (Number(r.precio) || 0) &&
+      toInputDate(n.fecha) === (item.fechaISO || toInputDate(item.fecha))
+    );
+    return iguales.length === 1 ? iguales[0][0] : null;
+  }
+
+  function totalAbonado(n = {}) {
+    return (Array.isArray(n.abonos) ? n.abonos : []).reduce((t, a) => t + (Number(a.monto) || 0), 0);
   }
 
   window.registrarVenta = function() {
+    if (!datosListos()) return;
     const producto = gv('venta-producto') || 'tabicon';
     const cant = parseFloat(gv('venta-cant')) || 0, precio = parseFloat(gv('venta-precio')) || 0;
     const fecha = gv('venta-fecha') || '';
     if (cant <= 0) { toast('Ingresa una cantidad válida.'); return; }
+    if (precio <= 0) { toast('Falta el precio unitario de la venta.'); return; }
     if (inv[producto] < cant) { toast('Solo hay ' + fmt(inv[producto]) + ' piezas disponibles de ' + productLabel(producto).toLowerCase() + '.'); return; }
     const effect = { [producto]: -cant };
-    const nextInv = applyEffect(inv, effect);
     const total = cant * precio;
-    addHist('Venta', (gv('venta-cliente') || 'Cliente') + ' · ' + productLabel(producto), fmt(cant) + ' piezas | $' + fmt(total, 2), 'Venta', gv('venta-nota'), {
+    const datos = { producto, cant, precio, cliente: gv('venta-cliente') || '', obra: gv('venta-obra') || 'General', nota: gv('venta-nota') || '', fecha };
+    const notaId = push(ref(db, 'notas')).key;
+    const venta = crearHist('Venta', (datos.cliente || 'Cliente') + ' · ' + productLabel(producto), fmt(cant) + ' piezas | $' + fmt(total, 2), 'Venta', datos.nota, {
       fecha,
       editable: true,
       effect,
-      raw: { producto, cant, precio, cliente: gv('venta-cliente') || '', obra: gv('venta-obra') || 'General', nota: gv('venta-nota') || '', fecha }
+      raw: datos
     });
-    crearNotaDesdeVenta({ producto, cant, precio, cliente: gv('venta-cliente') || '', obra: gv('venta-obra') || 'General', nota: gv('venta-nota') || '', fecha });
-    saveInvState(nextInv);
-    sv('venta-cant', 100); sv('venta-precio', 0); sv('venta-cliente', ''); sv('venta-obra', ''); sv('venta-nota', ''); sv('venta-fecha', '');
+    registrarMovimiento({ ...venta, notaId }, { ['notas/' + notaId]: notaDesdeVenta(datos) });
+    sv('venta-cant', 100); sv('venta-precio', ''); sv('venta-cliente', ''); sv('venta-obra', ''); sv('venta-nota', ''); sv('venta-fecha', '');
     refreshDateInputs();
     updateVentaPreview();
     toast('✓ Venta registrada y nota por cobrar generada.');
@@ -543,8 +618,10 @@
     const nota = normalizeNota(id, notas[id] || {});
     const sal = saldo(nota);
     if (sal <= 0) { toast('Esa nota ya no tiene saldo pendiente.'); return; }
-    const monto = parseFloat(prompt('¿Cuánto abona el cliente?'));
-    if (!monto || monto <= 0) return;
+    const texto = prompt('¿Cuánto abona el cliente?');
+    if (texto === null) return;
+    const monto = leerNumero(texto);
+    if (!(monto > 0)) { toast('Monto inválido. Ejemplo: 1500 o 1,500.50'); return; }
     if (monto > sal) { toast('El abono supera el saldo pendiente ($' + fmt(sal, 2) + ').'); return; }
     const abonos = [...nota.abonos];
     abonos.push({ monto, fecha: new Date().toLocaleDateString('es-MX', { day: '2-digit', month: '2-digit', year: '2-digit' }) });
@@ -560,8 +637,10 @@
     const nota = normalizeNota(id, notas[id] || {});
     const actual = nota.abonos[index];
     if (!actual) return;
-    const nuevoMonto = parseFloat(prompt('Editar monto del abono', Number(actual.monto) || 0));
-    if (!nuevoMonto || nuevoMonto <= 0) return;
+    const texto = prompt('Editar monto del abono', Number(actual.monto) || 0);
+    if (texto === null) return;
+    const nuevoMonto = leerNumero(texto);
+    if (!(nuevoMonto > 0)) { toast('Monto inválido. Ejemplo: 1500 o 1,500.50'); return; }
     const abonos = [...nota.abonos];
     abonos[index] = { ...actual, monto: nuevoMonto };
     const nuevoSaldo = Math.max(0, nota.total - abonos.reduce((s, a) => s + (Number(a.monto) || 0), 0));
@@ -605,16 +684,6 @@
       toast('PIN incorrecto.');
       return false;
     }
-    return true;
-  }
-
-  function rebuildAndSaveInventory(nextEntries) {
-    const rebuilt = rebuildInventoryFromHist(nextEntries);
-    if (!rebuilt) {
-      toast('No se pudo recalcular el inventario con ese cambio.');
-      return false;
-    }
-    saveInvState(rebuilt);
     return true;
   }
 
@@ -764,6 +833,7 @@
   }
 
   window.editarMovimiento = function(id) {
+    if (!datosListos()) return;
     if (!requireSecurityPin('editar este movimiento')) return;
     const item = historial[id];
     if (!item) return;
@@ -780,17 +850,18 @@
       if (raw.tipo === 'cemento') {
         const cant = prompt('Cantidad de bultos:', raw.cant ?? '');
         if (cant === null) return;
-        raw.cant = Number(cant);
+        raw.cant = leerNumero(cant);
         raw.m3 = null;
         const precioTon = prompt('Precio por tonelada (opcional):', raw.precioTon ?? '');
         if (precioTon === null) return;
-        raw.precioTon = Number(precioTon) || 0;
+        raw.precioTon = String(precioTon).trim() ? leerNumero(precioTon) : 0;
+        if (Number.isNaN(raw.precioTon)) { toast('Precio inválido. No se guardó el cambio.'); return; }
       } else if (raw.tipo === 'balastre' || raw.tipo === 'confetillo') {
         const m3Actual = Number(raw.m3 ?? raw.cant) || 0;
         const m3 = prompt('Cantidad real en m³:', m3Actual);
         if (m3 === null) return;
-        raw.m3 = Number(m3);
-        raw.cant = Number(m3);
+        raw.m3 = leerNumero(m3);
+        raw.cant = raw.m3;
       } else {
         toast('Tipo de entrada inválido.');
         return;
@@ -807,13 +878,14 @@
     if (item.mov === 'Producción') {
       const bultos = prompt('Bultos de cemento usados:', raw.bultos ?? '');
       if (bultos === null) return;
-      raw.bultos = Number(bultos);
+      raw.bultos = leerNumero(bultos);
       const producto = prompt('Producto: tabicon o tabiqueChiquito', raw.producto || 'tabicon');
       if (producto === null) return;
       raw.producto = String(producto).trim();
       const piezasPorBulto = prompt('Tabiques por bulto:', raw.piezasPorBulto ?? ((Number(raw.piezas ?? raw.tabicones) && Number(raw.bultos)) ? (Number(raw.piezas ?? raw.tabicones) / Number(raw.bultos)).toFixed(2) : '125'));
       if (piezasPorBulto === null) return;
-      raw.piezasPorBulto = Number(piezasPorBulto) || 125;
+      raw.piezasPorBulto = leerNumero(piezasPorBulto);
+      if (!(raw.piezasPorBulto > 0)) { toast('Tabiques por bulto inválido. No se guardó el cambio.'); return; }
     }
 
     if (item.mov === 'Venta') {
@@ -822,11 +894,11 @@
       raw.producto = String(producto).trim();
       const cant = prompt('Piezas vendidas:', raw.cant ?? '');
       if (cant === null) return;
-      raw.cant = Number(cant);
-      if (raw.tipo !== 'cemento') raw.m3 = Number(cant);
+      raw.cant = leerNumero(cant);
       const precio = prompt('Precio unitario:', raw.precio ?? '0');
       if (precio === null) return;
-      raw.precio = Number(precio);
+      raw.precio = leerNumero(precio);
+      if (!(raw.precio > 0)) { toast('Precio inválido. No se guardó el cambio.'); return; }
       const cliente = prompt('Cliente (opcional):', raw.cliente || '');
       if (cliente === null) return;
       raw.cliente = cliente;
@@ -844,7 +916,7 @@
       raw.producto = String(producto).trim();
       const piezas = prompt('Piezas defectuosas:', raw.piezas ?? raw.cant ?? '');
       if (piezas === null) return;
-      raw.piezas = Number(piezas);
+      raw.piezas = leerNumero(piezas);
       const motivo = prompt('Motivo del defecto:', raw.motivo || '');
       if (motivo === null) return;
       raw.motivo = motivo;
@@ -852,47 +924,60 @@
 
     const updated = buildHistFromRaw(raw, item);
     if (!updated) { toast('Datos inválidos. No se guardó el cambio.'); return; }
-    const candidateEntries = getHistEntries().map(entry => entry.id === id ? { ...entry, ...updated } : entry);
-    const rebuilt = rebuildInventoryFromHist(candidateEntries);
-    if (!rebuilt) { toast('Ese cambio dejaría el inventario negativo.'); return; }
-    update(ref(db, 'historial/' + id), {
-      fecha: updated.fecha,
-      fechaISO: updated.fechaISO,
-      hora: updated.hora,
-      tipo: updated.tipo,
-      insumo: updated.insumo,
-      cantidad: updated.cantidad,
-      mov: updated.mov,
-      editable: updated.editable,
-      effect: updated.effect,
-      raw: updated.raw
+    const diferencia = diferenciaEffect(updated.effect, effectGuardado(item));
+    if (!alcanzaInventario(diferencia)) { toast('Ese cambio dejaría el inventario negativo.'); return; }
+    const cambios = cambiosInventario(diferencia);
+    ['fecha', 'fechaISO', 'hora', 'tipo', 'insumo', 'cantidad', 'mov', 'editable', 'effect', 'raw'].forEach(k => {
+      cambios['historial/' + id + '/' + k] = updated[k];
     });
-    saveInvState(rebuilt);
-    toast('✓ Movimiento editado y stock recalculado.');
+
+    let aviso = '✓ Movimiento editado y stock actualizado.';
+    if (item.mov === 'Venta') {
+      const notaId = buscarNotaDeVenta(item);
+      if (notaId) {
+        const anterior = notas[notaId];
+        const nueva = notaDesdeVenta({ ...updated.raw, fecha: updated.fechaISO });
+        const abonado = totalAbonado(anterior);
+        if (abonado > nueva.total + 0.005) { toast('No se guardó: el cliente ya abonó $' + fmt(abonado, 2) + ', más que el nuevo total.'); return; }
+        const cerradaSinAbonos = anterior.estado === 'pagada' && saldo(anterior) > 0;
+        nueva.estado = cerradaSinAbonos || nueva.total - abonado < 0.005 ? 'pagada' : 'pendiente';
+        ['cliente', 'obra', 'producto', 'cant', 'precio', 'total', 'fecha', 'nota', 'estado'].forEach(k => {
+          cambios['notas/' + notaId + '/' + k] = nueva[k];
+        });
+        cambios['historial/' + id + '/notaId'] = notaId;
+        aviso = '✓ Venta, stock y nota actualizados.';
+      } else {
+        aviso = '⚠ Venta editada. Revisa su nota a mano.';
+      }
+    }
+    guardarCambios(cambios);
+    toast(aviso);
   };
 
-  window.eliminarMovimiento = async function(id) {
+  window.eliminarMovimiento = function(id) {
+    if (!datosListos()) return;
     if (!requireSecurityPin('borrar este movimiento')) return;
     const item = historial[id];
     if (!item) return;
     if (!item.editable) { toast('Este movimiento no se puede borrar.'); return; }
-    if (!confirm('¿Eliminar este movimiento del historial?')) return;
-    const candidateEntries = getHistEntries().filter(entry => entry.id !== id);
-    const rebuilt = rebuildInventoryFromHist(candidateEntries);
-    if (!rebuilt) { toast('No se pudo borrar porque dejaría inventario negativo.'); return; }
-    try {
-      await remove(ref(db, 'historial/' + id));
-      historial = Object.fromEntries(candidateEntries.map(entry => {
-        const { id: entryId, ...rest } = entry;
-        return [entryId, rest];
-      }));
-      renderHistorial();
-      saveInvState(rebuilt);
-      toast('✓ Movimiento eliminado y stock recalculado.');
-    } catch (err) {
-      console.error(err);
-      toast('No se pudo borrar el movimiento.');
+    const diferencia = diferenciaEffect({}, effectGuardado(item));
+    if (!alcanzaInventario(diferencia)) { toast('No se pudo borrar porque dejaría inventario negativo.'); return; }
+    const cambios = { ['historial/' + id]: null, ...cambiosInventario(diferencia) };
+    let pregunta = '¿Eliminar este movimiento del historial?';
+    if (item.mov === 'Venta') {
+      const notaId = buscarNotaDeVenta(item);
+      if (notaId) {
+        const abonado = totalAbonado(notas[notaId]);
+        if (abonado > 0) { toast('Esta venta tiene abonos. Bórralos primero en Notas.'); return; }
+        cambios['notas/' + notaId] = null;
+        pregunta = '¿Eliminar esta venta? También se eliminará su nota de $' + fmt(normalizeNota(notaId, notas[notaId]).total, 2) + '.';
+      } else {
+        pregunta = '¿Eliminar esta venta? No se identificó su nota: si existe, bórrala a mano en Notas.';
+      }
     }
+    if (!confirm(pregunta)) return;
+    guardarCambios(cambios);
+    toast('✓ Movimiento eliminado y stock actualizado.');
   };
 
   window.setNotasSearch = function(value = '') {
@@ -1194,6 +1279,7 @@
   // ── RECUPERACIÓN DE EMERGENCIA ───────────────────────────────
   // Recalcula el inventario ignorando registros con effect inconsistente
   window.recuperarInventario = function() {
+    if (!datosListos()) return;
     if (!requireSecurityPin('recuperar el inventario')) return;
     const entries = getHistEntries();
     const sorted = sortHistEntries(entries);
@@ -1609,7 +1695,7 @@
         </div>
         <div class="form-group">
           <label>Precio unitario ($)</label>
-          <input type="number" id="venta-precio" min="0" value="0" step="0.5" oninput="updateVentaPreview()">
+          <input type="number" id="venta-precio" min="0" value="" step="0.5" placeholder="Obligatorio" oninput="updateVentaPreview()">
         </div>
         <div class="form-group">
           <label>Cliente</label>
