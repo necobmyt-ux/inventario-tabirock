@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Control TV</title>
+<link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="power" viewBox="0 0 24 24"><path d="M12 3v9M6.3 7a8 8 0 1 0 11.4 0"/></symbol>
+<symbol id="up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+<symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+<symbol id="right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+<symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+<symbol id="back" viewBox="0 0 24 24"><path d="M9 7 4 12l5 5M4 12h11a5 5 0 0 1 0 10h-2" transform="translate(0 -2)"/></symbol>
+<symbol id="home" viewBox="0 0 24 24"><path d="m4 11 8-7 8 7v9h-5v-6H9v6H4z"/></symbol>
+<symbol id="gear" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+<symbol id="mute" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9zM17 9.5l5 5M22 9.5l-5 5"/></symbol>
+<symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path d="M7 5v14l12-7z"/></symbol>
+<symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+<symbol id="rew" viewBox="0 0 24 24"><path d="M11 6v12l-8-6zM20 6v12l-8-6z"/></symbol>
+<symbol id="fwd" viewBox="0 0 24 24"><path d="M13 6v12l8-6zM4 6v12l8-6z"/></symbol>
+<symbol id="pad" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M4 15h16M12 15v6"/></symbol>
+<symbol id="cross" viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/></symbol>
+<symbol id="apps" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></symbol>
+<symbol id="keys" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></symbol>
+<symbol id="tv" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/></symbol>
+</defs></svg>
+
+<header>
+  <button id="estado" class="estado"><i></i><span><b id="nombre">Control TV</b><small id="texto">Buscando…</small></span></button>
+  <button id="encendido" class="redondo rojo" aria-label="Encender o apagar"><svg><use href="#power"/></svg></button>
+</header>
+
+<main>
+  <section id="v-control" class="vista">
+    <div class="fila tres">
+      <button data-b="BACK"><svg><use href="#back"/></svg><em>Atrás</em></button>
+      <button data-b="HOME"><svg><use href="#home"/></svg><em>Inicio</em></button>
+      <button data-b="MENU"><svg><use href="#gear"/></svg><em>Ajustes</em></button>
+    </div>
+    <div class="cruz">
+      <button data-b="UP" data-r class="c-up" aria-label="Arriba"><svg><use href="#up"/></svg></button>
+      <button data-b="LEFT" data-r class="c-left" aria-label="Izquierda"><svg><use href="#left"/></svg></button>
+      <button data-b="ENTER" class="c-ok">OK</button>
+      <button data-b="RIGHT" data-r class="c-right" aria-label="Derecha"><svg><use href="#right"/></svg></button>
+      <button data-b="DOWN" data-r class="c-down" aria-label="Abajo"><svg><use href="#down"/></svg></button>
+    </div>
+    <div class="mandos">
+      <div class="barra">
+        <button data-v="1" data-r aria-label="Subir volumen"><svg><use href="#plus"/></svg></button>
+        <span>Vol <b id="vol">–</b></span>
+        <button data-v="-1" data-r aria-label="Bajar volumen"><svg><use href="#minus"/></svg></button>
+      </div>
+      <div class="centro">
+        <button id="voz" class="voz" aria-label="Hablar"><svg><use href="#mic"/></svg></button>
+        <button id="silencio" aria-label="Silencio"><svg><use href="#mute"/></svg></button>
+      </div>
+      <div class="barra">
+        <button data-b="CHANNELUP" data-r aria-label="Canal siguiente"><svg><use href="#up"/></svg></button>
+        <span>Canal</span>
+        <button data-b="CHANNELDOWN" data-r aria-label="Canal anterior"><svg><use href="#down"/></svg></button>
+      </div>
+    </div>
+    <div class="fila cuatro">
+      <button data-b="REWIND" aria-label="Retroceder"><svg><use href="#rew"/></svg></button>
+      <button data-b="PLAY" aria-label="Reproducir"><svg><use href="#play"/></svg></button>
+      <button data-b="PAUSE" aria-label="Pausa"><svg><use href="#pause"/></svg></button>
+      <button data-b="FASTFORWARD" aria-label="Adelantar"><svg><use href="#fwd"/></svg></button>
+    </div>
+    <div id="rapidas" class="rapidas"></div>
+  </section>
+
+  <section id="v-pad" class="vista" hidden>
+    <div id="tactil" class="pad"><p>Desliza para mover el puntero<br>Toca para elegir<br>Dos dedos para subir o bajar</p></div>
+    <div class="fila tres">
+      <button data-b="BACK"><svg><use href="#back"/></svg><em>Atrás</em></button>
+      <button data-b="HOME"><svg><use href="#home"/></svg><em>Inicio</em></button>
+      <button data-b="ENTER"><b>OK</b></button>
+    </div>
+  </section>
+
+  <section id="v-apps" class="vista rueda" hidden>
+    <h2>Entradas</h2><div id="entradas" class="entradas"></div>
+    <h2>Apps</h2><div id="apps-lista" class="rejilla"></div>
+  </section>
+
+  <section id="v-teclas" class="vista" hidden>
+    <form id="escribir">
+      <input id="campo" autocomplete="off" autocapitalize="off" placeholder="Escribe para la TV" aria-label="Texto para la TV">
+      <button>Enviar</button>
+    </form>
+    <div class="fila dos"><button id="borrar" data-r type="button">Borrar letra</button><button id="aceptar" type="button">Aceptar / Buscar</button></div>
+    <div class="numeros" id="numeros"></div>
+    <div class="fila tres"><button data-b="GUIDE">Guía</button><button data-b="INFO">Info</button><button data-b="CC">Subtítulos</button></div>
+    <div class="fila cuatro colores">
+      <button data-b="RED" aria-label="Rojo" style="--c:#e5484d"></button><button data-b="GREEN" aria-label="Verde" style="--c:#30a46c"></button>
+      <button data-b="YELLOW" aria-label="Amarillo" style="--c:#f5d90a"></button><button data-b="BLUE" aria-label="Azul" style="--c:#3e7bfa"></button>
+    </div>
+  </section>
+
+  <section id="v-tv" class="vista rueda" hidden>
+    <h2 id="tv-titulo">Conectar tu TV</h2>
+    <p>La TV debe estar encendida y el teléfono en el mismo Wi‑Fi.</p>
+    <div id="lista"></div>
+    <button id="buscar" class="ancho">Buscar mi TV</button>
+    <form id="manual"><input id="ip" inputmode="decimal" autocomplete="off" placeholder="O escribe su IP: 192.168.1.50" aria-label="IP de la TV"><button>Conectar</button></form>
+    <div id="guardada" hidden>
+      <h2>Para encenderla desde el teléfono</h2>
+      <p>En la TV busca en Ajustes <b>“Encender con el móvil”</b> o <b>“Encender por Wi‑Fi”</b> y actívalo. El nombre cambia según la versión.</p>
+      <button id="olvidar" class="ancho">Olvidar esta TV</button>
+    </div>
+    <h2>Lo que puedes decir</h2>
+    <p>“Sube el volumen 5”, “volumen a 20”, “silencio”, “abre Netflix”, “pon HDMI 1”, “canal 7”, “pausa”, “atrás”, “escribe…”, “apaga la tele”.</p>
+  </section>
+</main>
+
+<nav id="nav">
+  <button data-t="control" class="on"><svg><use href="#cross"/></svg>Control</button>
+  <button data-t="pad"><svg><use href="#pad"/></svg>Puntero</button>
+  <button data-t="apps"><svg><use href="#apps"/></svg>Apps</button>
+  <button data-t="teclas"><svg><use href="#keys"/></svg>Teclado</button>
+</nav>
+<div id="aviso" role="status"></div>
+<script src="registro.js"></script>
+<script src="voz.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
